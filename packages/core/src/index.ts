@@ -79,6 +79,14 @@ export function parseConfig(value: unknown): { value?: unknown; error?: string }
 }
 
 export function isEmpty(value: unknown): boolean {
+  if (
+    value !== null
+    && typeof value === 'object'
+    && !Array.isArray(value)
+    && (value as Record<string, unknown>).__kind === 'undefined'
+  ) {
+    return true;
+  }
   return value === undefined
     || value === null
     || value === ''

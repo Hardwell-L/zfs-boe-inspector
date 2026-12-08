@@ -1,5 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  Pencil,
+  Plus,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-vue-next';
 import type { InspectionSelection } from '@zfs-boe-inspector/shared-types';
 import { scopeIdentity, scopeLabel, type EvidenceGroup } from './aiContext';
 import { bytes } from './aiConversation';
@@ -14,6 +29,7 @@ import DismissibleNotice from './DismissibleNotice.vue';
 import AiHistoryView from './AiHistoryView.vue';
 import AiKnowledgeView from './AiKnowledgeView.vue';
 import AiKnowledgeSelection from './AiKnowledgeSelection.vue';
+import PanelFrame from './PanelFrame.vue';
 
 const props = defineProps<{ workspace: AiWorkspace; active: boolean; refreshing: boolean; pickerActive: boolean; continuousPicker: boolean; areaPicker: boolean }>();
 const emit = defineEmits<{ pick: [mode: 'field' | 'area']; finishPicker: []; locate: [selection: InspectionSelection] }>();
@@ -164,13 +180,13 @@ function statusText(answer: AiAnswer) {
       <div class="ai-heading">
         <h2>AI 分析</h2>
         <div class="ai-heading-summary">
-          <button @click="state.tab = 'settings'">
+          <button type="button" class="boe-mono" @click="state.tab = 'settings'">
             模型 {{ state.settings.model || '待配置' }}
           </button>
-          <button @click="state.tab = 'evidence'">
+          <button type="button" class="boe-mono" @click="state.tab = 'evidence'">
             范围 {{ session?.scopes.length || 0 }} 项
           </button>
-          <span class="ai-captured-time">采集 {{ formatLocalDateTime(snapshot?.capturedAt) }}</span>
+          <span class="ai-captured-time boe-mono">采集 {{ formatLocalDateTime(snapshot?.capturedAt) }}</span>
         </div>
       </div>
       <div class="ai-navigation">
@@ -180,15 +196,37 @@ function statusText(answer: AiAnswer) {
               {{ item.title }}<small v-if="state.request?.sessionId === item.id"> · 生成中</small>
             </button>
             <input v-if="renamingId === item.id" ref="renameInput" v-model="renameDraft" class="ai-rename-input" aria-label="会话名称" maxlength="60" @keydown="renameKeydown" @blur="finishRename">
-            <button v-else :disabled="pickerActive" :aria-label="`重命名 ${item.title}`" title="重命名会话" @click="startRename(item.id)">
-              ✎
+            <button
+              v-else
+              type="button"
+              class="ai-tab-icon-btn"
+              :disabled="pickerActive"
+              :aria-label="`重命名 ${item.title}`"
+              title="重命名会话"
+              @click="startRename(item.id)"
+            >
+              <Pencil :size="12" :stroke-width="1.75" />
             </button>
-            <button :disabled="pickerActive || (workspace.busy && !state.request)" :aria-label="`关闭 ${item.title}`" @click="workspace.close(item.id)">
-              ×
+            <button
+              type="button"
+              class="ai-tab-icon-btn"
+              :disabled="pickerActive || (workspace.busy && !state.request)"
+              :aria-label="`关闭 ${item.title}`"
+              title="关闭会话"
+              @click="workspace.close(item.id)"
+            >
+              <X :size="12" :stroke-width="1.75" />
             </button>
           </div>
-          <button class="ai-new-session" :disabled="workspace.busy || refreshing || pickerActive || !state.source" aria-label="新会话" title="新会话" @click="workspace.create()">
-            ＋
+          <button
+            type="button"
+            class="ai-new-session"
+            :disabled="workspace.busy || refreshing || pickerActive || !state.source"
+            aria-label="新会话"
+            title="新会话"
+            @click="workspace.create()"
+          >
+            <Plus :size="14" :stroke-width="1.75" />
           </button>
         </div>
         <div class="ai-function-tabs">
@@ -223,32 +261,60 @@ function statusText(answer: AiAnswer) {
         重新读取
       </button>
     </DismissibleNotice>
-    <div v-if="!session && state.tab !== 'settings' && state.tab !== 'history' && state.tab !== 'knowledge'" class="ai-empty">
-      <p>请先在 BOE 页面刷新快照，再开始分析。</p><button @click="state.tab = 'settings'">
-        模型设置
-      </button>
+    <div v-if="!session && state.tab !== 'settings' && state.tab !== 'history' && state.tab !== 'knowledge'" class="boe-empty-wrap">
+      <PanelFrame class="boe-empty-frame">
+        <div class="boe-empty-body">
+          <div class="boe-empty-icon" aria-hidden="true">
+            <Sparkles :size="16" :stroke-width="1.75" />
+          </div>
+          <h3 class="boe-empty-title">
+            尚未开启 AI 分析会话
+          </h3>
+          <p class="boe-empty-desc">
+            请先在 BOE 页面刷新快照，再选择字段或区域开始分析。
+          </p>
+          <div class="boe-empty-actions">
+            <button
+              type="button"
+              class="boe-btn boe-btn-secondary"
+              @click="state.tab = 'settings'"
+            >
+              模型设置
+            </button>
+          </div>
+        </div>
+      </PanelFrame>
     </div>
     <div v-if="session" v-show="state.tab === 'conversation'" id="ai-conversation" class="ai-conversation" role="tabpanel" :aria-labelledby="`ai-session-${session.id}`">
       <div ref="conversationScroll" class="ai-conversation-scroll" @scroll="trackScroll">
-        <section v-if="selectedScopes.length" class="ai-scope-summary" aria-label="已选字段或区域">
-          <header>
-            <strong>已选字段/区域</strong>
-            <button :disabled="locked" @click="state.tab = 'evidence'">
-              调整范围
-            </button>
-          </header>
-          <div class="ai-scope-summary-list">
-            <span v-for="item in selectedScopes" :key="item.key" class="scope-chip">
-              <span>{{ item.label }}</span><button :disabled="locked" :aria-label="`移除 ${item.label}`" @click="setScopes(session.scopes.filter(scope => scopeIdentity(scope) !== item.key))">×</button>
-            </span>
-          </div>
-        </section>
+        <PanelFrame v-if="selectedScopes.length" class="ai-scope-frame">
+          <section class="ai-scope-summary" aria-label="已选字段或区域">
+            <header>
+              <strong>已选字段/区域</strong>
+              <button type="button" :disabled="locked" @click="state.tab = 'evidence'">
+                调整范围
+              </button>
+            </header>
+            <div class="ai-scope-summary-list">
+              <span v-for="item in selectedScopes" :key="item.key" class="scope-chip">
+                <span>{{ item.label }}</span><button type="button" :disabled="locked" :aria-label="`移除 ${item.label}`" @click="setScopes(session.scopes.filter(scope => scopeIdentity(scope) !== item.key))">×</button>
+              </span>
+            </div>
+          </section>
+        </PanelFrame>
         <div v-if="!session.answers.length" class="ai-welcome">
-          <button class="ai-welcome-link" @click="state.tab = 'evidence'">
+          <button type="button" class="ai-welcome-link" @click="state.tab = 'evidence'">
             选择相关字段或区域，从一个具体问题开始。
           </button>
           <div class="ai-starters">
-            <button v-for="(text, index) in quickQuestions" :key="text" :disabled="draftLocked" @click="session.draft = text; session.collapsed = false">
+            <button
+              v-for="(text, index) in quickQuestions"
+              :key="text"
+              type="button"
+              class="boe-btn boe-btn-secondary"
+              :disabled="draftLocked"
+              @click="session.draft = text; session.collapsed = false"
+            >
               {{ ['解释配置', '分析字段状态', '分析报错与过程'][index] }}
             </button>
           </div>
@@ -273,16 +339,16 @@ function statusText(answer: AiAnswer) {
                 引用不存在于本次发送证据：{{ invalidCitations(answer).join('、') }}，请核对相关结论。
               </DismissibleNotice>
               <div class="tool-actions">
-                <button :disabled="!answer.answer" @click="copyAnswer(answer)">
+                <button type="button" class="boe-btn boe-btn-ghost" :disabled="!answer.answer" @click="copyAnswer(answer)">
                   复制回答
                 </button>
-                <button @click="openPreview(answer)">
+                <button type="button" class="boe-btn boe-btn-ghost" @click="openPreview(answer)">
                   查看依据
                 </button>
-                <button v-if="answer.status === 'length'" :disabled="locked || session.conditionsChanged || answer.context !== session.context" @click="workspace.continueAnswer(session, answer)">
+                <button v-if="answer.status === 'length'" type="button" class="boe-btn boe-btn-secondary" :disabled="locked || session.conditionsChanged || answer.context !== session.context" @click="workspace.continueAnswer(session, answer)">
                   继续生成
                 </button>
-                <button v-if="answer.status === 'error' || answer.status === 'stopped'" :disabled="draftLocked" @click="session.draft = answer.question; session.collapsed = false">
+                <button v-if="answer.status === 'error' || answer.status === 'stopped'" type="button" class="boe-btn boe-btn-secondary" :disabled="draftLocked" @click="session.draft = answer.question; session.collapsed = false">
                   恢复问题
                 </button>
               </div>
@@ -291,8 +357,9 @@ function statusText(answer: AiAnswer) {
         </template>
       </div>
       <div class="ai-composer">
-        <button v-if="session.answers.length && !session.followLatest" class="ai-jump-latest" @click="jumpLatest">
-          回到最新 ↓
+        <button v-if="session.answers.length && !session.followLatest" type="button" class="boe-btn boe-btn-secondary ai-jump-latest" @click="jumpLatest">
+          <ArrowDown :size="13" :stroke-width="1.75" />
+          <span>回到最新</span>
         </button>
         <DismissibleNotice v-if="session.error" :notice-key="`${session.id}:${session.error}`" class="error-banner" role="alert" @close="session.error = ''">
           {{ session.error }} <button @click="state.tab = 'evidence'">
@@ -315,36 +382,118 @@ function statusText(answer: AiAnswer) {
             选择分析范围与证据
           </button>
         </DismissibleNotice>
-        <button class="ai-collapse-input" @click="session.collapsed = !session.collapsed">
-          {{ session.collapsed ? '展开输入区，继续提问' : '收起输入区' }}
-        </button>
-        <textarea v-show="!session.collapsed" ref="questionInput" v-model="session.draft" :disabled="draftLocked" rows="2" aria-label="描述问题" placeholder="描述问题或继续追问；Ctrl / ⌘ + Enter 发送" @keydown="questionKeydown" />
-        <div class="ai-composer-hint ai-knowledge-options">
-          <label><input v-model="session.knowledgeEnabled" type="checkbox" :disabled="locked" @change="workspace.changeKnowledge(session)">使用本地知识库</label>
-          <button v-if="session.knowledgeEnabled" @click="state.tab = 'evidence'">
-            核对参考章节
-          </button>
-        </div>
-        <div class="ai-composer-footer">
-          <button :disabled="!session" @click="openPreview()">
-            查看发送内容
-          </button>
-          <small class="muted">{{ workspace.historyDisabled(session) ? '此会话历史已删除，后续不再保存' : state.historySaving ? '正在保存问答…' : workspace.historyUnsaved ? '问答尚未保存，可在历史页重试' : '问答自动保存到本机' }}</small>
-          <span v-if="ownRequest?.phase === 'preparing'" role="status">准备中…</span>
-          <button v-if="ownRequest" class="ai-stop" @click="workspace.stop()">
-            {{ ownRequest.phase === 'preparing' ? '取消准备' : '停止生成' }}
-          </button>
-          <button v-else class="ai-primary" :disabled="locked || !workspace.configured || !hasScope || !session.draft.trim()" @click="send">
-            {{ state.request ? '另一会话正在生成' : '发送' }}
-          </button>
-        </div>
+
+        <PanelFrame class="ai-composer-frame">
+          <template v-if="session.collapsed">
+            <button
+              type="button"
+              class="ai-composer-collapsed-bar"
+              @click="session.collapsed = false"
+            >
+              <ChevronUp :size="13" :stroke-width="1.75" />
+              <span>展开输入区，继续提问</span>
+            </button>
+          </template>
+          <template v-else>
+            <textarea
+              ref="questionInput"
+              v-model="session.draft"
+              class="ai-composer-textarea"
+              :disabled="draftLocked"
+              rows="2"
+              aria-label="描述问题"
+              placeholder="描述问题或继续追问；Ctrl / ⌘ + Enter 发送"
+              @keydown="questionKeydown"
+            />
+            <div class="ai-composer-bar">
+              <div class="ai-composer-chips">
+                <button
+                  type="button"
+                  class="ai-composer-chip"
+                  title="调整分析范围与证据"
+                  @click="state.tab = 'evidence'"
+                >
+                  <SlidersHorizontal :size="12" :stroke-width="1.75" />
+                  <span>范围 {{ session.scopes.length }}</span>
+                </button>
+                <label
+                  class="ai-composer-chip"
+                  :class="{ active: session.knowledgeEnabled, disabled: locked }"
+                  title="使用本地知识库"
+                >
+                  <input
+                    v-model="session.knowledgeEnabled"
+                    type="checkbox"
+                    :disabled="locked"
+                    @change="workspace.changeKnowledge(session)"
+                  >
+                  <BookOpen :size="12" :stroke-width="1.75" />
+                  <span>知识库</span>
+                </label>
+                <button
+                  v-if="session.knowledgeEnabled"
+                  type="button"
+                  class="ai-composer-chip"
+                  title="核对参考章节"
+                  @click="state.tab = 'evidence'"
+                >
+                  <span>核对章节</span>
+                </button>
+                <button
+                  type="button"
+                  class="ai-composer-chip"
+                  :disabled="!session"
+                  title="查看发送内容"
+                  @click="openPreview()"
+                >
+                  <Eye :size="12" :stroke-width="1.75" />
+                  <span class="ai-chip-label">发送内容</span>
+                </button>
+                <button
+                  type="button"
+                  class="ai-composer-chip"
+                  title="收起输入区"
+                  aria-label="收起输入区"
+                  @click="session.collapsed = true"
+                >
+                  <ChevronDown :size="12" :stroke-width="1.75" />
+                </button>
+              </div>
+              <div class="ai-composer-submit">
+                <small class="muted ai-save-hint">{{ workspace.historyDisabled(session) ? '历史已删除' : state.historySaving ? '正在保存…' : workspace.historyUnsaved ? '尚未保存' : '自动保存本机' }}</small>
+                <span v-if="ownRequest?.phase === 'preparing'" class="muted" role="status">准备中…</span>
+                <button
+                  v-if="ownRequest"
+                  type="button"
+                  class="boe-btn boe-btn-danger"
+                  @click="workspace.stop()"
+                >
+                  <Square :size="12" :stroke-width="1.75" />
+                  <span>{{ ownRequest.phase === 'preparing' ? '取消准备' : '停止生成' }}</span>
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="boe-btn boe-btn-primary"
+                  :disabled="locked || !workspace.configured || !hasScope || !session.draft.trim()"
+                  @click="send"
+                >
+                  <ArrowUp :size="13" :stroke-width="1.75" />
+                  <span>{{ state.request ? '另一会话正在生成' : '发送' }}</span>
+                  <kbd v-if="!state.request" class="boe-kbd">⌘↵</kbd>
+                </button>
+              </div>
+            </div>
+          </template>
+        </PanelFrame>
       </div>
     </div>
 
     <div v-show="state.tab !== 'conversation'" class="ai-page-shell">
       <div class="ai-return-bar">
-        <button class="ai-primary" @click="state.tab = 'conversation'">
-          返回对话
+        <button type="button" class="boe-btn boe-btn-primary" @click="state.tab = 'conversation'">
+          <ArrowLeft :size="13" :stroke-width="1.75" />
+          <span>返回对话</span>
         </button>
       </div>
       <div v-if="session && snapshot" v-show="state.tab === 'evidence'" class="ai-tab-page">
@@ -441,8 +590,15 @@ function statusText(answer: AiAnswer) {
         <header>
           <h3 id="ai-drawer-title">
             {{ viewedAnswer ? '本次实际发送' : '查看发送内容' }}
-          </h3><button @click="closePreview">
-            关闭
+          </h3>
+          <button
+            type="button"
+            class="boe-btn boe-btn-ghost boe-sheet-close"
+            aria-label="关闭抽屉"
+            title="关闭 (Esc)"
+            @click="closePreview"
+          >
+            <X :size="14" :stroke-width="1.75" />
           </button>
         </header>
         <div class="ai-drawer-body">

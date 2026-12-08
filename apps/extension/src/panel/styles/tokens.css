@@ -1,0 +1,125 @@
+:root {
+  color-scheme: light;
+
+  /* 画布与表面 */
+  --bg-canvas: #fafafa;          /* zinc-50: 全局底色、侧边栏底色 */
+  --bg-surface: #ffffff;         /* pure white: 顶栏、内层卡片、抽屉 */
+  --bg-frame: #f4f4f5;           /* zinc-100: Frame 外层托盘底色 */
+  --bg-subtle: #f4f4f5;          /* zinc-100: 柔和区块/表头底色 */
+  --bg-hover: #f4f4f5;           /* zinc-100: 列表/按钮悬停态 */
+  --bg-active: #ffffff;          /* 导航选中态白底 */
+
+  /* 文本层级 */
+  --text-primary: #18181b;       /* zinc-900: 主文本、指标值 */
+  --text-secondary: #52525b;     /* zinc-600: 次要说明、非激活导航 */
+  --text-muted: #71717a;         /* zinc-500: 表头、字段标签、占位符 */
+  --text-disabled: #a1a1aa;      /* zinc-400: 禁用态文字 */
+
+  /* 边框与分割线 */
+  --border-subtle: #e4e4e7;      /* zinc-200: 常规 1px 边框 */
+  --border-strong: #d4d4d8;      /* zinc-300: 控件悬停/强调边框 */
+  --border-hairline: #f4f4f5;    /* zinc-100: 表内极细分隔线 */
+
+  /* 主操作色（Monochrome） */
+  --accent-bg: #18181b;          /* zinc-900: 炭黑主按钮 */
+  --accent-bg-hover: #27272a;    /* zinc-800 */
+  --accent-fg: #ffffff;
+  --accent-subtle: #f4f4f5;      /* zinc-100: 选中芯片/高亮块底色 */
+  --accent-border: #d4d4d8;      /* zinc-300: 选中/强调边框 */
+
+  /* 语义色（仅用于状态点、角标、诊断级别） */
+  --status-success: #10b981;
+  --status-success-bg: #ecfdf5;
+  --status-success-fg: #047857;
+  --status-success-border: #a7f3d0;
+
+  --status-error: #ef4444;
+  --status-error-bg: #fef2f2;
+  --status-error-fg: #b91c1c;
+  --status-error-border: #fecaca;
+
+  --status-warning: #f59e0b;
+  --status-warning-bg: #fffbeb;
+  --status-warning-fg: #b45309;
+  --status-warning-border: #fde68a;
+
+  --status-info: #52525b;
+  --status-info-bg: #f4f4f5;
+  --status-info-fg: #3f3f46;
+  --status-info-border: #e4e4e7;
+
+  /* 代码块与遮罩 */
+  --code-bg: #18181b;
+  --code-fg: #e4e4e7;
+  --code-border: #27272a;
+  --inline-code-bg: #f4f4f5;
+  --backdrop-bg: rgb(9 9 11 / 0.25);
+
+  /* 圆角与微阴影 */
+  --radius-sm: 6px;              /* 按钮、输入框、导航项 */
+  --radius-md: 8px;              /* 内层 Card、下拉框 */
+  --radius-lg: 10px;             /* 外层 Frame 托盘 */
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+  --shadow-sm: 0 4px 12px 0 rgb(0 0 0 / 0.08);
+
+  /* 字体 */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 适配 Chrome DevTools 与 Side Panel 深色主题 */
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #1c1c1f;
+  --bg-surface: #232327;
+  --bg-frame: #202024;
+  --bg-subtle: #27272c;
+  --bg-hover: #2e2e34;
+  --bg-active: #2c2c32;
+
+  --text-primary: #f4f4f5;
+  --text-secondary: #c4c4cc;
+  --text-muted: #93939d;
+  --text-disabled: #686872;
+
+  --border-subtle: #323238;
+  --border-strong: #46464f;
+  --border-hairline: #2a2a30;
+
+  --accent-bg: #f4f4f5;          /* 深色模式下主按钮反转为高亮白 */
+  --accent-bg-hover: #e4e4e7;
+  --accent-fg: #18181b;
+  --accent-subtle: #2e2e35;
+  --accent-border: #4a4a54;
+
+  --status-success: #10b981;
+  --status-success-bg: rgb(16 185 129 / 0.16);
+  --status-success-fg: #34d399;
+  --status-success-border: rgb(16 185 129 / 0.32);
+
+  --status-error: #ef4444;
+  --status-error-bg: rgb(239 68 68 / 0.16);
+  --status-error-fg: #f87171;
+  --status-error-border: rgb(239 68 68 / 0.35);
+
+  --status-warning: #f59e0b;
+  --status-warning-bg: rgb(245 158 11 / 0.16);
+  --status-warning-fg: #fbbf24;
+  --status-warning-border: rgb(245 158 11 / 0.35);
+
+  --status-info: #a1a1aa;
+  --status-info-bg: #27272c;
+  --status-info-fg: #d4d4d8;
+  --status-info-border: #383840;
+
+  --code-bg: #161619;
+  --code-fg: #e4e4e7;
+  --code-border: #323238;
+  --inline-code-bg: #2d2d33;
+  --backdrop-bg: rgb(0 0 0 / 0.55);
+
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.25);
+  --shadow-sm: 0 4px 12px 0 rgb(0 0 0 / 0.35);
+}

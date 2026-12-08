@@ -1,7 +1,110 @@
 import { describe, expect, it } from 'vitest';
-import { createBillTemplateCollector, createTravelCollector, mergeContributions } from './collector';
+import { collectBillOverview, createBillTemplateCollector, createTravelCollector, mergeContributions } from './collector';
+import { getFieldDetail } from './fieldInspector';
 
 describe('BillTemplate Collector', () => {
+  it('保留旧业务契约并独立采集单据身份、页面模式与审批侧栏节点', () => {
+    const component = {
+      template: [],
+      billInfo: { boeNo: 'BOE-1', boeTypeName: '差旅费报账单', boeTemplateCode: 'TRIP', boeDate: '2026-12-08 10:00:00' },
+      data: { boeHeader: [{ id: 42, boeStatus: 20, boeStatusName: '审批中', boeNo: '旧单号' }] },
+      billStatus: 'approval', billEdit: true, shareNode: true,
+      $route: { path: '/initialApproval', query: { taskId: '不采集' } },
+      $refs: { billInfo: [{
+        fmcTemplateName: '差旅审批', currentNode: 1,
+        auditList: [
+          { nodeName: '提交', state: 'Completed' },
+          { nodeName: '财务初审', isFssc: 'Y', hisTaskVList: [{ assigneeList: [{ assigneeName: '经办甲', assigneeCode: '不要采集' }, { assigneeName: '经办甲' }, { assigneeName: '经办乙' }], opinion: '不要采集' }] },
+        ],
+      }] },
+    };
+    const collector = createBillTemplateCollector(component);
+    const snapshot = mergeContributions('CL02:42', { projectCode: 'demo', environment: 'test', adapterVersion: '0.2.13' }, [collector]);
+    expect(snapshot.meta.boeStatus).toBe('approval');
+    expect(snapshot.overview).toEqual({
+      boeNo: 'BOE-1', boeId: '42', boeTypeName: '差旅费报账单', boeTemplateCode: 'TRIP', boeDate: '2026-12-08',
+      businessStatus: '20', businessStatusName: '审批中', pageStatus: 'approval', editable: true, shareNode: true, routePath: '/initialApproval',
+      workflow: { templateName: '差旅审批', currentNodeIndex: 1, currentNodeName: '财务初审', totalNodes: 2, currentAssignees: ['经办甲', '经办乙'], isFsscNode: true },
+      counts: { areaCount: 0 },
+    });
+  });
+
+  it('审批侧栏未加载或不可读时回退到当前单据缓存', () => {
+    const component = {
+      get $refs(): never { throw new Error('审批侧栏未就绪'); },
+      flow: [{ nodeName: '上级审批', state: 'InProgress', assigneeName: '001/经办甲;001/经办甲;经办乙' }],
+      data: { boeHeader: [{ boeNo: 'BOE-2' }] },
+    };
+    expect(collectBillOverview(component)).toEqual({
+      boeNo: 'BOE-2', workflow: { currentNodeIndex: 0, totalNodes: 1, currentNodeName: '上级审批', currentAssignees: ['经办甲', '经办乙'] },
+    });
+    expect(collectBillOverview({ $refs: { billInfo: { currentNode: 0, auditList: [] } }, flow: [
+      { needDelete: 'Y', nodeName: '删除的节点' }, { nodeName: '已提交', state: 'Completed' }, { nodeName: '待审核', state: 'Ready' },
+    ] })?.workflow).toMatchObject({ currentNodeName: '待审核', currentNodeIndex: 1, totalNodes: 2 });
+  });
+
+  it('只在明确结束且没有活动节点时标记流程结束', () => {
+    const end = { state: 'End', nodeName: '结束' };
+    expect(collectBillOverview({ flow: [{ state: 'Completed' }, end] })?.workflow).toMatchObject({ ended: true });
+    expect(collectBillOverview({ flow: [{ state: 'InProgress', nodeName: '审核' }, end] })?.workflow).toMatchObject({ currentNodeName: '审核' });
+    for (const state of ['InProgress', 'Suspended', 'Failure', 'Completed', 'Forwarded']) {
+      expect(collectBillOverview({ flow: [{ state }] })?.workflow?.ended).toBeUndefined();
+    }
+    expect(collectBillOverview({ flow: [end, { __kind: 'truncated' }] })?.workflow).toBeUndefined();
+  });
+
+  it('读取业务上下文、汇总、页面提示及数据计数，但不执行宿主按钮逻辑', () => {
+    let buttonReviewReads = 0;
+    let buttonCallbackCalls = 0;
+    const component = {
+      template: [{ areaCode: 'boeHeader' }, { areaCode: 'customInvoice' }],
+      data: {
+        boeHeader: [{ employeeName: '报账甲', employeeDeptName: '财务部', leName: '核算主体甲', leCode: 'LE01', operationTypeName: '差旅', paymentCurrency: 'USD' }],
+        customInvoice: [{ id: 1 }], invoiceDTOS: [{ id: 2 }, { id: 3 }],
+        fileList: [], zfsAttachmentDtos: [{ id: 4 }],
+      },
+      invoiceConfig: { invoiceCode: 'customInvoice' },
+      boePaymentCurrency: 'CNY',
+      billSummaryField: [
+        { fieldCode: 'total', fieldName: '报账金额' }, { fieldCode: 'tax' },
+        { fieldCode: 'secret' }, { fieldCode: 'invalid' }, { fieldCode: 'blank' },
+      ],
+      summary: { total: '1280.00', tax: 0, secret: { value: 12 }, invalid: Infinity, blank: ' ' },
+      submitStatus: { success: true, warning: true, danger: true },
+      complianceObj: { amount: [{ severity: 'warning' }], empty: [], emptyObject: {}, falsy: false },
+      riskFields: ['field1', 'field2'],
+      buttons: [
+        { name: '保存', code: 'save', insideFn() { buttonCallbackCalls += 1; throw new Error('不应执行按钮回调'); } },
+        { name: '保存' }, { code: 'submit' },
+      ],
+      get buttonReviews(): never { buttonReviewReads += 1; throw new Error('不应读取按钮计算属性'); },
+    };
+    expect(collectBillOverview(component)).toEqual({
+      context: {
+        employeeName: '报账甲', deptName: '财务部', leName: '核算主体甲', leCode: 'LE01', operationTypeName: '差旅', currency: 'CNY',
+        summaryAmounts: [{ code: 'total', label: '报账金额', value: '1280.00' }, { code: 'tax', label: 'tax', value: 0 }],
+      },
+      health: { submitStatus: 'danger', complianceFieldCount: 1, riskFieldCount: 2, buttons: ['保存', 'submit'] },
+      counts: { areaCount: 2, invoiceCount: 1, attachmentCount: 0 },
+    });
+    expect(buttonReviewReads).toBe(0);
+    expect(buttonCallbackCalls).toBe(0);
+  });
+
+  it('提交提示按页面颜色优先级记录，缺失或截断的数组不输出准确计数', () => {
+    expect(collectBillOverview({ submitStatus: { success: true, warning: true }, complianceObj: {} })).toEqual({
+      health: { submitStatus: 'warning', complianceFieldCount: 0 },
+    });
+    expect(collectBillOverview({ submitStatus: { success: true } })?.health?.submitStatus).toBe('success');
+    expect(collectBillOverview({
+      template: [{ __kind: 'truncated' }], riskFields: [{ __kind: 'unreadable' }],
+      data: { invoiceDTOS: [{ __kind: 'truncated' }], fileList: [{ __kind: 'circular' }], zfsAttachmentDtos: [{ id: 1 }] },
+    })).toBeUndefined();
+    expect(collectBillOverview({ data: { invoiceDTOS: [], zfsAttachmentDtos: [{ id: 1 }] } })?.counts).toEqual({
+      invoiceCount: 0, attachmentCount: 1,
+    });
+  });
+
   it('采集宿主警告规则名称，不执行函数，并区分未采集与空注册表', () => {
     const component = { template: [], data: {} };
     const registry: Record<string, unknown> = {
@@ -38,6 +141,39 @@ describe('BillTemplate Collector', () => {
     }, [collector]);
     expect(field).not.toHaveProperty('_showFlag');
     expect(snapshot.config.fieldRuntimeStates?.[0]).toMatchObject({ visible: false, editable: true, required: true, value: 10 });
+  });
+
+  it('同区域重复字段在 fieldRuntimeStates 中记录各自 fieldIndex，getFieldDetail 按索引匹配状态', () => {
+    const component = {
+      template: [{
+        areaCode: 'boeHeader',
+        areaFields: [
+          { fieldCode: 'leId', fieldName: '核算主体', fieldType: 'table', isShow: true },
+          { fieldCode: 'leId', fieldName: '核算主体ID', fieldType: 'input', isShow: false },
+        ],
+      }],
+      data: { boeHeader: [{ leId: '100' }] },
+      billInfo: { boeTypeCode: 'CL02' },
+    };
+    const collector = createBillTemplateCollector(component, {
+      getDynamicConfig: ({ field, controlName }) => {
+        if (controlName === 'show') return Boolean((field as Record<string, unknown>).isShow);
+        return true;
+      },
+    });
+    const snapshot = mergeContributions('CL02:active', {
+      projectCode: 'demo',
+      environment: 'test',
+      adapterVersion: '0.2.13',
+    }, [collector]);
+
+    expect(snapshot.config.fieldRuntimeStates).toEqual([
+      expect.objectContaining({ areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, fieldIndex: 0, visible: true }),
+      expect.objectContaining({ areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, fieldIndex: 1, visible: false }),
+    ]);
+    const secondDetail = getFieldDetail(snapshot, { areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, fieldIndex: 1 });
+    expect(secondDetail?.runtimeState?.fieldIndex).toBe(1);
+    expect(secondDetail?.runtimeState?.visible).toBe(false);
   });
 
   it('没有显式 formatter 时不调用 dataFormat', () => {

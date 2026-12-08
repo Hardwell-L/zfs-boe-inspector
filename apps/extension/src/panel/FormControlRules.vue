@@ -79,10 +79,10 @@ const rows = computed(() => Array.isArray(props.value) ? props.value.map((value,
 </template>
 
 <style scoped>
-.form-control-rule { padding: 12px; border: 1px solid #e7e8ee; border-radius: 6px; }
+.form-control-rule { padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-surface); }
 .form-control-rule + .form-control-rule { margin-top: 12px; }
 h4 { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 12px; font-size: 13px; }
-h4 span { color: #4c3edb; font-weight: 500; }
+h4 span { color: var(--text-primary); font-weight: 500; }
 .form-condition-group + .form-condition-group { margin-top: 12px; }
-.group-label { margin-bottom: 8px; color: #667086; }
+.group-label { margin-bottom: 8px; color: var(--text-muted); }
 </style>

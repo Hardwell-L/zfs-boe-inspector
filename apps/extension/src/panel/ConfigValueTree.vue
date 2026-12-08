@@ -61,12 +61,12 @@ const label = (key: string) => props.labels?.[key] ? `${props.labels[key]} (${ke
 <style scoped>
 .config-value-tree { min-width: 0; overflow-wrap: anywhere; }
 .config-entry + .config-entry { margin-top: 10px; }
-.config-key { color: #667086; margin-bottom: 5px; }
+.config-key { color: var(--text-muted); margin-bottom: 5px; }
 .config-scalar { white-space: pre-wrap; }
 .config-table-scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 12px; }
-th, td { text-align: left; vertical-align: top; padding: 7px 9px; border: 1px solid #e7e8ee; }
-th { background: #f5f6f9; color: #667086; font-weight: 500; }
+th, td { text-align: left; vertical-align: top; padding: 7px 9px; border: 1px solid var(--border-subtle); }
+th { background: var(--bg-canvas); color: var(--text-muted); font-weight: 500; }
 ol { margin: 0; padding-left: 22px; }
 li + li { margin-top: 6px; }
 </style>

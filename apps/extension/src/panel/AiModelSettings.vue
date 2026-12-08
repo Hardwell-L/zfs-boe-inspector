@@ -153,5 +153,5 @@ onBeforeUnmount(cancelModels);
 .ai-endpoint { overflow-wrap: anywhere; }
 .ai-model-results { display: grid; gap: 6px; max-height: 240px; overflow-y: auto; }
 .ai-model-results button { text-align: left; overflow-wrap: anywhere; }
-.ai-model-results button[aria-pressed="true"] { border-color: #3158cd; background: #eef3ff; }
+.ai-model-results button[aria-pressed="true"] { border-color: var(--accent-bg); background: var(--accent-subtle); color: var(--text-primary); font-weight: 500; }
 </style>

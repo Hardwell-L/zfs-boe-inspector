@@ -1,6 +1,11 @@
 import {
   SNAPSHOT_SCHEMA_VERSION,
   type ApplyBoeEvidenceSnapshot,
+  type BillContextOverview,
+  type BillCountsOverview,
+  type BillHealthOverview,
+  type BillOverviewSnapshot,
+  type BillWorkflowOverview,
   type BoeInspectionSnapshot,
   type CompatibilityMetadata,
   type FieldPropertyDescriptor,
@@ -30,6 +35,7 @@ export interface CollectorContribution {
   meta?: Partial<RuntimeMetadata>;
   runtime?: Partial<BoeInspectionSnapshot['runtime']>;
   config?: Partial<BoeInspectionSnapshot['config']>;
+  overview?: BillOverviewSnapshot;
   travel?: TravelInspectionData;
   applyBoe?: ApplyBoeEvidenceSnapshot;
   warnings?: string[];
@@ -61,6 +67,19 @@ export interface BillTemplateComponentLike {
   data?: Record<string, unknown>;
   billInfo?: Record<string, unknown>;
   billStatus?: string | number;
+  billEdit?: boolean;
+  boeStatusName?: string;
+  flow?: unknown[];
+  boePaymentCurrency?: string;
+  billSummaryField?: unknown[];
+  summary?: unknown;
+  submitStatus?: { success?: boolean; warning?: boolean; danger?: boolean };
+  complianceObj?: Record<string, unknown>;
+  riskFields?: unknown[];
+  buttons?: unknown[];
+  invoiceConfig?: { invoiceCode?: string };
+  $route?: { path?: string };
+  $refs?: Record<string, unknown>;
   pageMode?: string;
   operationTypeCode?: string;
   sourceSystemCode?: string;
@@ -152,6 +171,210 @@ function getMeta(component: BillTemplateComponentLike): Partial<RuntimeMetadata>
   return result;
 }
 
+function readOverviewValue<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    // 宿主可选属性读取失败时，不影响其余快照采集。
+    return undefined;
+  }
+}
+
+function overviewText(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+function overviewRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+const ACTIVE_NODE_STATES = new Set(['Created', 'Ready', 'Reserved', 'InProgress']);
+const UNAVAILABLE_NODE_KINDS = new Set(['truncated', 'circular', 'unreadable']);
+
+function collectWorkflow(component: BillTemplateComponentLike): BillWorkflowOverview | undefined {
+  const ref = readOverviewValue(() => component.$refs?.billInfo);
+  const billInfoRef = overviewRecord(Array.isArray(ref) ? ref[0] : ref);
+  const templateName = overviewText(readOverviewValue(() => billInfoRef?.fmcTemplateName));
+  const workflow: BillWorkflowOverview = templateName ? { templateName } : {};
+  const auditList = readOverviewValue(() => billInfoRef?.auditList);
+  const candidates = [auditList, readOverviewValue(() => component.flow), readOverviewValue(() => component.data?.wfHisTaskVDTOs)];
+  const list = candidates.find((value): value is unknown[] => Array.isArray(value) && value.length > 0);
+  if (!list) return templateName ? workflow : undefined;
+
+  const nodes: Record<string, unknown>[] = [];
+  let incomplete = false;
+  for (const value of list) {
+    const row = overviewRecord(value);
+    if (row?.needDelete === 'Y') continue;
+    if (!row || row.__truncated__ || UNAVAILABLE_NODE_KINDS.has(String(row.__kind))
+      || UNAVAILABLE_NODE_KINDS.has(String(overviewRecord(row.state)?.__kind))) {
+      incomplete = true;
+      continue;
+    }
+    nodes.push(row);
+  }
+  if (!nodes.length) return templateName ? workflow : undefined;
+  if (!incomplete) workflow.totalNodes = nodes.length;
+  const index = list === auditList ? readOverviewValue(() => billInfoRef?.currentNode) : undefined;
+  const currentIndex = typeof index === 'number' && Number.isInteger(index) && nodes.length === list.length
+    && index >= 0 && index < nodes.length && nodes[index]?.state !== 'End'
+    ? index
+    : nodes.findIndex(({ state }) => !state || overviewRecord(state)?.__kind === 'undefined' || ACTIVE_NODE_STATES.has(String(state)));
+  const current = nodes[currentIndex];
+  if (!current) {
+    if (!incomplete && nodes.some(({ state }) => state === 'End')) workflow.ended = true;
+    return Object.keys(workflow).length ? workflow : undefined;
+  }
+
+  if (!incomplete) workflow.currentNodeIndex = currentIndex;
+  const nodeName = overviewText(current.nodeName);
+  if (nodeName) workflow.currentNodeName = nodeName;
+  if (current.isFssc === 'Y' || current.isFssc === 'N') workflow.isFsscNode = current.isFssc === 'Y';
+  const tasks = Array.isArray(current.hisTaskVList) ? current.hisTaskVList : [];
+  const names = new Set<string>();
+  for (const task of tasks) {
+    const assignees = overviewRecord(task)?.assigneeList;
+    if (!Array.isArray(assignees)) continue;
+    for (const assignee of assignees) {
+      const name = overviewText(overviewRecord(assignee)?.assigneeName);
+      if (name) names.add(name);
+    }
+  }
+  if (!names.size && typeof current.assigneeName === 'string') {
+    for (const value of current.assigneeName.split(';')) {
+      const slash = value.indexOf('/');
+      const name = overviewText(slash < 0 ? value : value.slice(slash + 1));
+      if (name) names.add(name);
+    }
+  }
+  if (names.size) workflow.currentAssignees = [...names];
+  return Object.keys(workflow).length ? workflow : undefined;
+}
+
+function isOverviewMarker(value: unknown): boolean {
+  return UNAVAILABLE_NODE_KINDS.has(String(overviewRecord(value)?.__kind));
+}
+
+function exactArrayLength(value: unknown): number | undefined {
+  return Array.isArray(value) && !value.some(isOverviewMarker) ? value.length : undefined;
+}
+
+function collectContext(component: BillTemplateComponentLike, row: Record<string, unknown> | undefined): BillContextOverview | undefined {
+  const context: BillContextOverview = {};
+  const values: Array<[Exclude<keyof BillContextOverview, 'summaryAmounts'>, unknown]> = [
+    ['employeeName', row?.employeeName],
+    ['deptName', overviewText(row?.employeeDeptName) ?? row?.deptName],
+    ['leName', row?.leName], ['leCode', row?.leCode],
+    ['operationTypeName', row?.operationTypeName],
+    ['currency', overviewText(readOverviewValue(() => component.boePaymentCurrency)) ?? row?.paymentCurrency],
+  ];
+  for (const [key, value] of values) {
+    const label = overviewText(value);
+    if (label !== undefined) context[key] = label;
+  }
+  const fields = readOverviewValue(() => component.billSummaryField);
+  const summary = overviewRecord(readOverviewValue(() => component.summary));
+  if (Array.isArray(fields) && summary) {
+    const amounts = fields.flatMap((field) => {
+      const descriptor = overviewRecord(field);
+      const code = overviewText(descriptor?.fieldCode);
+      if (!code || !Object.hasOwn(summary, code)) return [];
+      const sourceValue = summary[code];
+      const value = typeof sourceValue === 'number' && Number.isFinite(sourceValue) ? sourceValue : overviewText(sourceValue);
+      return value === undefined ? [] : [{ code, label: overviewText(descriptor?.fieldName) ?? code, value }];
+    });
+    if (amounts.length) context.summaryAmounts = amounts;
+  }
+  return Object.keys(context).length ? context : undefined;
+}
+
+function collectHealth(component: BillTemplateComponentLike): BillHealthOverview | undefined {
+  const health: BillHealthOverview = {};
+  const status = readOverviewValue(() => component.submitStatus);
+  if (status?.danger === true) health.submitStatus = 'danger';
+  else if (status?.warning === true) health.submitStatus = 'warning';
+  else if (status?.success === true) health.submitStatus = 'success';
+
+  const compliance = overviewRecord(readOverviewValue(() => component.complianceObj));
+  if (compliance && !isOverviewMarker(compliance) && !compliance.__truncated__) {
+    const entries = Object.values(compliance);
+    if (!entries.some(isOverviewMarker)) {
+      health.complianceFieldCount = entries.filter((entry) => {
+        if (Array.isArray(entry)) return entry.length > 0;
+        const object = overviewRecord(entry);
+        return object ? Object.keys(object).length > 0 : Boolean(entry);
+      }).length;
+    }
+  }
+  const riskCount = readOverviewValue(() => exactArrayLength(component.riskFields));
+  if (riskCount !== undefined) health.riskFieldCount = riskCount;
+
+  // buttonReviews 会执行宿主按钮回调，仅取静态登记的按钮名称。
+  const buttons = readOverviewValue(() => component.buttons);
+  if (Array.isArray(buttons) && !buttons.some(isOverviewMarker)) {
+    const names = buttons.flatMap((value) => {
+      const button = overviewRecord(value);
+      const name = overviewText(button?.name) ?? overviewText(button?.code);
+      return name ? [name] : [];
+    });
+    if (names.length) health.buttons = [...new Set(names)];
+  }
+  return Object.keys(health).length ? health : undefined;
+}
+
+function collectCounts(component: BillTemplateComponentLike): BillCountsOverview | undefined {
+  const counts: BillCountsOverview = {};
+  const areaCount = readOverviewValue(() => exactArrayLength(component.template));
+  if (areaCount !== undefined) counts.areaCount = areaCount;
+  const data = readOverviewValue(() => component.data);
+  const invoiceCode = overviewText(readOverviewValue(() => component.invoiceConfig?.invoiceCode));
+  const invoiceCount = readOverviewValue(() => {
+    const configured = invoiceCode ? data?.[invoiceCode] : undefined;
+    return exactArrayLength(Array.isArray(configured) || isOverviewMarker(configured) ? configured : data?.invoiceDTOS);
+  });
+  const attachmentCount = readOverviewValue(() => {
+    const files = data?.fileList;
+    return exactArrayLength(Array.isArray(files) || isOverviewMarker(files) ? files : data?.zfsAttachmentDtos);
+  });
+  if (invoiceCount !== undefined) counts.invoiceCount = invoiceCount;
+  if (attachmentCount !== undefined) counts.attachmentCount = attachmentCount;
+  return Object.keys(counts).length ? counts : undefined;
+}
+
+export function collectBillOverview(component: BillTemplateComponentLike): BillOverviewSnapshot | undefined {
+  const info = readOverviewValue(() => component.billInfo);
+  const row = readOverviewValue(() => header(component));
+  const overview: BillOverviewSnapshot = {};
+  const values: Array<[Exclude<keyof BillOverviewSnapshot, 'editable' | 'shareNode' | 'workflow' | 'context' | 'health' | 'counts'>, string | undefined]> = [
+    ['boeNo', overviewText(readOverviewValue(() => info?.boeNo)) ?? overviewText(readOverviewValue(() => row?.boeNo))],
+    ['boeId', overviewText(readOverviewValue(() => row?.boeId ?? row?.id ?? row?.billId ?? info?.boeHeaderId ?? info?.boeId))],
+    ['boeTypeName', overviewText(readOverviewValue(() => info?.boeTypeName)) ?? overviewText(readOverviewValue(() => row?.boeTypeName))],
+    ['boeTemplateCode', overviewText(readOverviewValue(() => info?.boeTemplateCode)) ?? overviewText(readOverviewValue(() => row?.boeTemplateCode))],
+    ['boeDate', overviewText(readOverviewValue(() => info?.boeDate)) ?? overviewText(readOverviewValue(() => row?.boeDate))],
+    ['businessStatus', overviewText(readOverviewValue(() => row?.boeStatus))],
+    ['businessStatusName', overviewText(readOverviewValue(() => component.boeStatusName)) ?? overviewText(readOverviewValue(() => row?.boeStatusName))],
+    ['pageStatus', overviewText(readOverviewValue(() => component.billStatus))],
+    ['routePath', overviewText(readOverviewValue(() => component.$route?.path))],
+  ];
+  for (const [key, value] of values) {
+    if (value !== undefined) overview[key] = key === 'boeDate' ? value.replace(/^(\d{4}-\d{2}-\d{2})[T ].*$/, '$1') : value;
+  }
+  const editable = readOverviewValue(() => component.billEdit);
+  const shareNode = readOverviewValue(() => component.shareNode);
+  if (typeof editable === 'boolean') overview.editable = editable;
+  if (typeof shareNode === 'boolean') overview.shareNode = shareNode;
+  const workflow = readOverviewValue(() => collectWorkflow(component));
+  if (workflow) overview.workflow = workflow;
+  const context = readOverviewValue(() => collectContext(component, row));
+  if (context) overview.context = context;
+  const health = readOverviewValue(() => collectHealth(component));
+  if (health) overview.health = health;
+  const counts = collectCounts(component);
+  if (counts) overview.counts = counts;
+  return Object.keys(overview).length ? overview : undefined;
+}
+
 function normalizeDescriptors(fieldConfig?: Record<string, unknown[]>): Record<string, FieldPropertyDescriptor[]> | undefined {
   if (!fieldConfig) return undefined;
   const result: Record<string, FieldPropertyDescriptor[]> = {};
@@ -187,12 +410,13 @@ function collectRuntimeStates(
     const fields = Array.isArray(area.areaFields) ? area.areaFields : [];
     const rowCount = Math.max(rows.length, 1);
     for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
-      for (const fieldValue of fields) {
+      for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex += 1) {
+        const fieldValue = fields[fieldIndex];
         if (!fieldValue || typeof fieldValue !== 'object') continue;
         const field = { ...(fieldValue as Record<string, unknown>) };
         const fieldCode = String(field.fieldCode ?? '');
         if (!fieldCode) continue;
-        const state: FieldRuntimeState = { areaCode, fieldCode, rowIndex };
+        const state: FieldRuntimeState = { areaCode, fieldCode, rowIndex, fieldIndex };
         const errors: string[] = [];
         const evaluateControl = (controlName: 'show' | 'edit' | 'require') => {
           try {
@@ -305,10 +529,12 @@ export function createBillTemplateCollector(
           warnings.push(`关联申请快照读取失败：${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      const overview = collectBillOverview(component);
       return {
         meta: { ...getMeta(component), ...(compatibility ? { compatibility } : {}) },
         runtime,
         config,
+        ...(overview ? { overview } : {}),
         ...(applyBoe ? { applyBoe } : {}),
         warnings,
       };
@@ -498,6 +724,7 @@ export function mergeContributions(
     if (compatibility) snapshot.meta.compatibility = compatibility;
     Object.assign(snapshot.runtime, contribution.runtime);
     Object.assign(snapshot.config, contribution.config);
+    if (contribution.overview) snapshot.overview = contribution.overview;
     if (contribution.travel) snapshot.travel = contribution.travel;
     if (contribution.applyBoe) snapshot.applyBoe = contribution.applyBoe;
     if (contribution.warnings?.length) {

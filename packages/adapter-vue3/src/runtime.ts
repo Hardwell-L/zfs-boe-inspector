@@ -159,7 +159,7 @@ export class BoeInspectorRuntime {
       .find((node) => node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0);
     if (!element) return false;
     element.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    element.animate([{ outline: '3px solid #635bff' }, { outline: '3px solid transparent' }], { duration: 1600 });
+    element.animate([{ outline: '2px solid #18181b', outlineOffset: '2px' }, { outline: '2px solid transparent', outlineOffset: '2px' }], { duration: 1600 });
     return true;
   }
 

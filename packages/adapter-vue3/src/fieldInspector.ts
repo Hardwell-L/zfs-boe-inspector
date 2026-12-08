@@ -91,11 +91,28 @@ export function getFieldDetail(
   };
   const row = record((record(snapshot.runtime.rawBillData)?.[selection.areaCode] as unknown[])?.[selection.rowIndex]);
   const value = row?.[resolvedSelection.fieldCode] as JsonValue | undefined;
-  const runtimeState = snapshot.config.fieldRuntimeStates?.find((state) => (
+  const matchingStates = snapshot.config.fieldRuntimeStates?.filter((state) => (
     state.areaCode === resolvedSelection.areaCode
       && state.fieldCode === resolvedSelection.fieldCode
       && state.rowIndex === resolvedSelection.rowIndex
-  ));
+  )) ?? [];
+  let runtimeState = matchingStates.some((state) => state.fieldIndex !== undefined)
+    ? matchingStates.find((state) => state.fieldIndex === fieldIndex)
+    : undefined;
+  if (!runtimeState && !matchingStates.some((state) => state.fieldIndex !== undefined)) {
+    const duplicateIndices = fields.reduce<number[]>((indices, item, idx) => {
+      if (String(record(item)?.fieldCode ?? '') === resolvedSelection.fieldCode) indices.push(idx);
+      return indices;
+    }, []);
+    if (duplicateIndices.length > 1) {
+      const ordinalIndex = duplicateIndices.indexOf(fieldIndex);
+      if (ordinalIndex >= 0 && matchingStates.length === duplicateIndices.length) {
+        runtimeState = matchingStates[ordinalIndex];
+      }
+    } else {
+      runtimeState = matchingStates[0];
+    }
+  }
   const descriptors = snapshot.config.fieldDescriptors?.[String(fieldRecord.fieldType)] ?? [];
   return {
     selection: resolvedSelection,

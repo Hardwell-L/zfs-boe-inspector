@@ -1,18 +1,17 @@
 <script setup lang="ts">
 import DismissibleNotice from './DismissibleNotice.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { ArrowLeft, Braces, Check, Copy, Sparkles } from 'lucide-vue-next';
 import {
   buildRuleDiagnostics,
   buildTravelView,
   runInspection,
-  type RuleDiagnosticEntry,
   type RuleDiagnostics,
 } from '@zfs-boe-inspector/core';
 import { diagnosticEvaluators, evaluateFieldRules, evaluateTravelRules } from '@zfs-boe-inspector/rule-base';
 import { getAreaDetail, getFieldDetail } from '../../../../packages/adapter-vue3/src/fieldInspector';
 import type {
   AreaDetail,
-  DependencyDetail,
   PickerState,
   BoeInspectionSnapshot,
   BridgeStatus,
@@ -20,7 +19,6 @@ import type {
   FieldSelection,
   InspectionReport,
   JsonValue,
-  RuleEvaluation,
   InspectionSelection,
   TraceSession,
 } from '@zfs-boe-inspector/shared-types';
@@ -28,6 +26,14 @@ import { pageBridge } from './bridge';
 import { scopeIdentity } from './aiContext';
 import { useAiWorkspace, sourceIdentity, type AiSession } from './useAiWorkspace';
 import AiPanel from './AiPanel.vue';
+import PanelFrame from './PanelFrame.vue';
+import PanelHeader from './PanelHeader.vue';
+import PanelNav from './PanelNav.vue';
+import PanelSheet from './PanelSheet.vue';
+import EmptyState from './EmptyState.vue';
+import OverviewView from './OverviewView.vue';
+import IssuesView from './IssuesView.vue';
+import RuntimeDataView from './RuntimeDataView.vue';
 import TracePanel from './TracePanel.vue';
 import TablePager from './TablePager.vue';
 import { useTablePage } from './useTablePage';
@@ -38,12 +44,26 @@ import ValidationRules from './ValidationRules.vue';
 import CalculationRules from './CalculationRules.vue';
 import PropertyJsonView from './PropertyJsonView.vue';
 import { hasPropertyJson } from './propertyJsonView';
-import { fieldAreas, indexedFieldDetail, issueItems, structured } from './inspectionView';
-import { dynamicDisplayModel, hasDisplayText } from './ruleDiagnosticView';
+import { fieldAreas, indexedFieldDetail, structured } from './inspectionView';
+import { presentIssues, type IssueFact, type PresentedIssue } from './issuePresenter';
 
-type ViewKey = 'overview' | 'fields' | 'rules' | 'issues' | 'travel' | 'runtime' | 'trace' | 'ai';
-type PropertyTab = 'base' | 'advance' | 'data' | 'raw';
-type RuleTab = 'validation' | 'calculation' | 'dynamic' | 'applyBoe';
+type ViewKey = 'overview' | 'fields' | 'issues' | 'travel' | 'runtime' | 'trace' | 'ai';
+type PropertyTab = 'base' | 'advance' | 'data';
+
+interface DetailSheetState {
+  title: string;
+  subtitle?: string | undefined;
+  severity?: string | undefined;
+  severityTone?: 'error' | 'warning' | 'info' | 'skipped' | undefined;
+  designerLocation?: string | undefined;
+  summary?: string | undefined;
+  impact?: string | undefined;
+  actionGuide?: string | undefined;
+  facts?: IssueFact[] | undefined;
+  evidencePaths?: string[] | undefined;
+  jsonText: string;
+  aiSelection?: InspectionSelection | undefined;
+}
 
 const view = ref<ViewKey>('overview');
 const loading = ref(false);
@@ -57,17 +77,11 @@ const selectedField = ref<FieldDetail>();
 const propertyTab = ref<PropertyTab>('base');
 const activeInstanceId = ref('');
 const fieldSearch = ref('');
-const issueFilter = ref<'all' | 'error' | 'warning' | 'info' | 'skipped'>('all');
-const issueArea = ref('');
-const issueType = ref('');
-const issueSearch = ref('');
-const issuePage = ref(1);
-const issuePageSize = 50;
 let fieldRequest = 0;
 const pickerActive = ref(false);
-const ruleTab = ref<RuleTab>('validation');
-const onlyRuleIssues = ref(false);
-const showRuleTechnical = ref(false);
+const detailSheet = ref<DetailSheetState>();
+const sheetCopied = ref(false);
+let copyTimer: number | undefined;
 const aiWorkspace = useAiWorkspace(refreshAiSnapshot);
 const aiBusy = computed(() => aiWorkspace.busy);
 watch(view, (value) => { if (value === 'ai') aiWorkspace.activate(); });
@@ -82,35 +96,15 @@ let pickerSessionId = 0;
 let pageEpoch = 0;
 let pickerTimer: ReturnType<typeof setInterval> | undefined;
 
-const navItems: Array<{ key: ViewKey; label: string }> = [
-  { key: 'overview', label: '单据概览' },
-  { key: 'fields', label: '字段配置' },
-  { key: 'rules', label: '规则诊断' },
-  { key: 'issues', label: '问题列表' },
-  { key: 'travel', label: '差旅标准' },
-  { key: 'runtime', label: '运行时数据' },
-  { key: 'trace', label: '过程记录' },
-  { key: 'ai', label: 'AI 分析' },
-];
-
 const fieldTabs: Array<{ key: PropertyTab; label: string }> = [
   { key: 'base', label: '基本' },
   { key: 'advance', label: '高级' },
   { key: 'data', label: '数据源' },
-  { key: 'raw', label: '原始字段配置' },
 ];
 
 const areaTabs: Array<{ key: PropertyTab; label: string }> = [
   { key: 'base', label: '基本' },
   { key: 'advance', label: '高级' },
-  { key: 'raw', label: '原始区域配置' },
-];
-
-const ruleTabs: Array<{ key: RuleTab; label: string }> = [
-  { key: 'validation', label: '校验' },
-  { key: 'calculation', label: '计算' },
-  { key: 'dynamic', label: '动态' },
-  { key: 'applyBoe', label: '关联申请' },
 ];
 
 const allAreas = computed(() => fieldAreas(snapshot.value));
@@ -133,29 +127,20 @@ const versionRows = computed(() => snapshot.value ? [
   ...Object.entries(snapshot.value.meta.zfsPackages ?? {}).map(([name, version]) => ({ name, version })),
   { name: 'Snapshot Schema', version: snapshot.value.schemaVersion },
 ] : []);
-const issueModel = computed(() => issueItems(snapshot.value, report.value?.evaluations ?? [],
-  Object.values(ruleDiagnostics.value ?? {}).flatMap((model) => model.entries)));
-const filteredIssues = computed(() => issueModel.value.filter((item) => {
-  const evaluation = item.evaluation;
-  if (issueFilter.value === 'skipped' ? evaluation.status !== 'skipped' : evaluation.status !== 'issue') return false;
-  if (!['all', 'skipped'].includes(issueFilter.value) && evaluation.severity !== issueFilter.value) return false;
-  if (issueType.value && item.type !== issueType.value) return false;
-  if (issueArea.value && !(issueArea.value === '__global' ? !item.areaCodes.length : item.areaCodes.includes(issueArea.value))) return false;
-  return item.search.includes(issueSearch.value.trim().toLowerCase());
-}));
-const issuePageCount = computed(() => Math.max(1, Math.ceil(filteredIssues.value.length / issuePageSize)));
-const visibleIssues = computed(() => filteredIssues.value.slice((issuePage.value - 1) * issuePageSize, issuePage.value * issuePageSize));
-watch([issueArea, issueType, issueFilter, issueSearch, report], () => { issuePage.value = 1; });
-const issueGroups = computed(() => [
-  ...allAreas.value.map((area) => ({ code: area.areaCode, name: area.areaName })),
-  { code: '__global', name: '全局／未定位' },
-].filter((area) => !issueArea.value || area.code === issueArea.value).map((area) => ({ ...area,
-  items: visibleIssues.value.filter((item) => area.code === '__global' ? !item.areaCodes.length : item.areaCodes.includes(area.code)),
-})).filter((area) => area.items.length));
+const totalFieldCount = computed(() => allAreas.value.reduce((sum, area) => sum + area.fields.length, 0));
+const presentedIssues = computed(() => presentIssues(
+  snapshot.value,
+  report.value?.evaluations ?? [],
+  Object.values(ruleDiagnostics.value ?? {}).flatMap((model) => model.entries),
+));
 
-const propertyTabs = computed(() => selectedArea.value ? areaTabs : fieldTabs);
-const activePropertyGroup = computed(() => (selectedArea.value?.groups ?? selectedField.value?.groups)
-  ?.find(({ key }) => key === propertyTab.value));
+const propertyGroups = computed(() => selectedArea.value?.groups ?? selectedField.value?.groups ?? []);
+const propertyTabs = computed(() => (selectedArea.value ? areaTabs : fieldTabs).filter(({ key }) =>
+  key === 'base' || propertyGroups.value.some((group) => group.key === key && group.items.length > 0)));
+watch(propertyTabs, (tabs) => {
+  if (!tabs.some(({ key }) => key === propertyTab.value)) propertyTab.value = tabs[0]?.key ?? 'base';
+});
+const activePropertyGroup = computed(() => propertyGroups.value.find(({ key }) => key === propertyTab.value));
 const modernFieldProperties = computed(() => {
   const version = snapshot.value?.meta.zfsPackages?.['@zfs/boe'];
   const major = typeof version === 'string' ? /^(\d+)\./.exec(version)?.[1] : undefined;
@@ -199,35 +184,6 @@ const legacyPersonRows = computed(() => travelView.value.legacy && travelView.va
   : []);
 const legacyPage = useTablePage(() => legacyPersonRows.value, activeTravelKey);
 const ruleDiagnostics = shallowRef<RuleDiagnostics>();
-const activeRuleModel = computed(() => {
-  const model = ruleDiagnostics.value?.[ruleTab.value];
-  return model && ruleTab.value === 'dynamic' ? dynamicDisplayModel(model) : model;
-});
-const unverifiedLabel = computed(() => ruleTab.value === 'calculation' ? '结果待核对' : '未验证');
-const ruleEmptyMessage = computed(() => {
-  if (ruleTab.value === 'dynamic' && !activeRuleModel.value?.metrics.total) return '当前模板没有配置动态显示规则的字段';
-  return onlyRuleIssues.value ? '当前分类没有确定性问题。' : '当前模板没有此类规则配置。';
-});
-const ruleGroups = computed(() => {
-  const entries = (activeRuleModel.value?.entries ?? [])
-    .filter(({ state }) => !onlyRuleIssues.value || state === 'issue');
-  const groups = new Map<string, { areaCode: string; areaName: string; entries: RuleDiagnosticEntry[]; truncated: number }>();
-  for (const entry of entries) {
-    const areaCode = entry.areaCode || 'global';
-    const group = groups.get(areaCode) ?? {
-      areaCode,
-      areaName: entry.areaName || (areaCode === 'global' ? '全局配置' : areaCode),
-      entries: [],
-      truncated: 0,
-    };
-    if (group.entries.length < 50) group.entries.push(entry);
-    else group.truncated += 1;
-    groups.set(areaCode, group);
-  }
-  return [...groups.values()];
-});
-
-const connectedLabel = computed(() => status.value?.connected ? '已连接' : '未连接');
 
 function pretty(value: unknown) {
   return JSON.stringify(value, null, 2);
@@ -282,6 +238,7 @@ function resetSelection() {
   traceSession.value = undefined;
   selectedArea.value = undefined;
   selectedField.value = undefined;
+  detailSheet.value = undefined;
   propertyTab.value = 'base';
 }
 
@@ -462,14 +419,6 @@ function exportReport() {
   URL.revokeObjectURL(url);
 }
 
-function evaluationClass(evaluation: RuleEvaluation) {
-  return evaluation.status === 'skipped' ? 'skipped' : evaluation.severity ?? 'info';
-}
-
-function diagnosticClass(entry: RuleDiagnosticEntry) {
-  return entry.state === 'issue' ? entry.severity ?? 'error' : entry.state;
-}
-
 async function openAiConversation(selection?: InspectionSelection, append = false, eventId = '') {
   if (aiBusy.value || loading.value) return;
   if (pickerActive.value) {
@@ -503,17 +452,6 @@ async function locateAiSelection(selection: InspectionSelection) {
   } catch (reason) { session.error = reason instanceof Error ? reason.message : String(reason); }
 }
 
-async function locateSelection(selection: InspectionSelection) {
-  try {
-    if (selection.kind === 'field') await selectField(selection, true);
-    else if (selection.kind === 'area') { await selectArea(selection.areaCode); view.value = 'fields'; }
-    if (status.value?.capabilities?.includes('locate-selection')) {
-      const found = await pageBridge.locateSelection(selection, activeInstanceId.value);
-      if (!found) error.value = '配置已打开，当前字段或区域在页面中不可见';
-    }
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason); }
-}
-
 function updateTrace(session: TraceSession | undefined) {
   traceSession.value = session;
 }
@@ -523,11 +461,6 @@ function analyzeTrace(eventId: string, selection?: InspectionSelection) {
   void openAiConversation(selection, false, eventId);
 }
 
-async function locateDiagnostic(entry: RuleDiagnosticEntry) {
-  if (!entry.areaCode || !entry.fieldCode) return;
-  await selectField({ areaCode: entry.areaCode, fieldCode: entry.fieldCode, rowIndex: entry.rowIndex ?? 0 }, true);
-}
-
 function propertyValue(value: JsonValue | undefined) {
   if (value === undefined) return '未采集';
   if (value === '') return '""（空字符串）';
@@ -535,18 +468,81 @@ function propertyValue(value: JsonValue | undefined) {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
-function dependencySummary(dependency: DependencyDetail) {
-  const value = dependency.values[0];
-  if (!value) return '当前值未采集';
-  const text = value.status === 'value' ? propertyValue(value.value) : value.status === 'missing' ? '字段不存在' : value.status === 'truncated' ? '数据已截断' : '未采集';
-  const remaining = dependency.values.length - 1 + dependency.omittedRows;
-  const candidate = dependency.resolution.startsWith('候选') || dependency.resolution.startsWith('汇总');
-  return `${candidate ? '候选值 · ' : ''}第 ${value.rowIndex + 1} 行 · 当前值为：${text}${remaining > 0 ? ` · 另 ${remaining} 行` : ''}`;
+function openIssueSheet(item: PresentedIssue) {
+  sheetCopied.value = false;
+  detailSheet.value = {
+    title: item.headline,
+    subtitle: `${item.categoryLabel} · ${item.evaluation.ruleId}`,
+    severity: item.severityLabel,
+    severityTone: item.displaySeverity,
+    designerLocation: item.designerLocation,
+    impact: item.impact,
+    actionGuide: item.actionGuide,
+    facts: item.facts,
+    evidencePaths: item.evaluation.evidencePaths,
+    jsonText: pretty(item.evaluation),
+    aiSelection: item.targets[0] ? { kind: 'field', ...item.targets[0].selection } : undefined,
+  };
+}
+
+async function locatePageField(selection: FieldSelection) {
+  if (!status.value?.capabilities?.includes('locate-selection')) return;
+  try {
+    const found = await pageBridge.locateSelection({ kind: 'field', ...selection }, activeInstanceId.value);
+    if (!found) error.value = '当前字段在页面中不可见，可直接点击“配置”查看模板属性';
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : String(reason);
+  }
+}
+
+function openSelectionJsonSheet() {
+  if (!selectedField.value && !selectedArea.value) return;
+  sheetCopied.value = false;
+  if (selectedField.value) {
+    const sel = selectedField.value.selection;
+    detailSheet.value = {
+      title: String((selectedField.value.field as Record<string, unknown>).fieldName || sel.fieldCode || '字段原始配置'),
+      subtitle: `${sel.areaCode}.${sel.fieldCode}`,
+      jsonText: pretty(selectedField.value.field),
+      aiSelection: { kind: 'field', ...sel },
+    };
+    return;
+  }
+  if (selectedArea.value) {
+    detailSheet.value = {
+      title: String((selectedArea.value.area as Record<string, unknown>).areaName || selectedArea.value.areaCode || '区域原始配置'),
+      subtitle: selectedArea.value.areaCode,
+      jsonText: pretty(selectedArea.value.area),
+      aiSelection: { kind: 'area', areaCode: selectedArea.value.areaCode },
+    };
+  }
+}
+
+async function copyText(text: string) {
+  try {
+    await window.navigator.clipboard.writeText(text);
+    sheetCopied.value = true;
+    window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => { sheetCopied.value = false; }, 1800);
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '复制失败，请手动选择内容复制';
+  }
+}
+
+function sendSheetToAi() {
+  const selection = detailSheet.value?.aiSelection;
+  detailSheet.value = undefined;
+  void openAiConversation(selection);
 }
 
 function amountValue(value: number | string | undefined, currency = '') {
   if (value === undefined || value === '') return '—';
   return `${value}${currency && currency !== '—' ? ` ${currency}` : ''}`;
+}
+
+function openAiHistory() {
+  aiWorkspace.state.tab = 'history';
+  view.value = 'ai';
 }
 
 function invalidateAiPage() { pageEpoch += 1; aiWorkspace.setSource(undefined); }
@@ -562,17 +558,30 @@ function onTabChanged(tabId: number, info: chrome.tabs.OnUpdatedInfo) {
   const boundTab = pageId ? (JSON.parse(pageId) as [number])[0] : undefined;
   if (tabId === boundTab && (info.status === 'loading' || info.url)) invalidateAiPage();
 }
+function onGlobalKeydown(event: InstanceType<typeof window.KeyboardEvent>) {
+  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.target instanceof window.HTMLElement) {
+    if (event.target.isContentEditable || event.target.closest('input, textarea, select, [contenteditable]')) return;
+  }
+  if (event.key.toLowerCase() === 'r' && !loading.value && !aiBusy.value && !pickerActive.value) {
+    event.preventDefault();
+    void refresh();
+  }
+}
 onMounted(() => {
   void aiWorkspace.load();
   void refresh();
+  window.addEventListener('keydown', onGlobalKeydown);
   chrome.tabs.onActivated.addListener(onTabActivated);
   chrome.tabs.onUpdated.addListener(onTabChanged);
   chrome.devtools?.network?.onNavigated.addListener(invalidateAiPage);
 });
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown);
   chrome.tabs.onActivated.removeListener(onTabActivated);
   chrome.tabs.onUpdated.removeListener(onTabChanged);
   chrome.devtools?.network?.onNavigated.removeListener(invalidateAiPage);
+  window.clearTimeout(copyTimer);
   pickerRun += 1;
   if (pickerTimer) clearInterval(pickerTimer);
   if (pickerActive.value) void pageBridge.cancelFieldPicker(pickerPageId);
@@ -580,87 +589,49 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell">
-    <header class="topbar">
-      <div>
-        <h1>BOE Inspector</h1>
-        <span class="connection" :class="{ online: status?.connected }">{{ connectedLabel }}</span>
-        <span v-if="snapshot" class="identity">{{ snapshot.meta.boeTypeCode || 'UNKNOWN' }} · {{ snapshot.meta.boeStatus || '—' }}</span>
-      </div>
-      <div class="actions">
-        <select v-if="status?.instances.length" v-model="activeInstanceId" :disabled="aiBusy" @change="changeInstance">
-          <option v-for="instance in status.instances" :key="instance.instanceId" :value="instance.instanceId">
-            {{ instance.instanceId }}
-          </option>
-        </select>
-        <button :disabled="loading || aiBusy || pickerActive" @click="refresh">
-          {{ loading ? '读取中…' : '刷新快照' }}
-        </button>
-        <button
-          v-if="!pickerActive"
-          class="picker-toolbar-button"
-          :disabled="!status?.connected || aiBusy"
-          @click="startPicker('field')"
-        >
-          选择页面字段
-        </button>
-        <button v-if="!pickerActive" class="picker-toolbar-button" :disabled="!status?.connected || aiBusy" @click="startPicker('area')">
-          选择页面区域
-        </button>
-        <button v-else class="picker-toolbar-button danger" @click="cancelPicker()">
-          {{ pickerDestination === 'ai' ? '完成选择' : '取消选择' }}
-        </button>
-        <button :disabled="!report" @click="exportReport">
-          导出报告
-        </button>
-      </div>
-    </header>
+  <div class="boe-shell">
+    <PanelHeader
+      v-model:active-instance-id="activeInstanceId"
+      :connected="Boolean(status?.connected)"
+      :instances="status?.instances ?? []"
+      :boe-type-code="snapshot?.meta.boeTypeCode"
+      :boe-status="snapshot?.meta.boeStatus"
+      :loading="loading"
+      :ai-busy="aiBusy"
+      :picker-active="pickerActive"
+      :picker-destination="pickerDestination"
+      :has-report="Boolean(report)"
+      @change-instance="changeInstance"
+      @refresh="refresh"
+      @start-picker="startPicker"
+      @cancel-picker="cancelPicker()"
+      @export-report="exportReport"
+    />
 
     <DismissibleNotice v-if="error" :notice-key="error" class="error-banner" role="alert" @close="error = ''">
       {{ error }}
     </DismissibleNotice>
-    <div class="workspace">
-      <nav class="sidebar">
-        <button v-for="item in navItems" :key="item.key" :class="{ active: view === item.key }" @click="view = item.key">
-          {{ item.label }}
-          <span v-if="item.key === 'issues' && report" class="count">{{ report.summary.issues }}</span>
-        </button>
-      </nav>
+    <div class="boe-body">
+      <PanelNav v-model="view" :issue-count="report?.summary.issues" />
 
-      <main class="content" :class="{ 'content-ai': view === 'ai' }">
-        <div v-if="!snapshot && !loading && view !== 'ai'" class="empty-state">
-          <h2>尚未检测到 BOE Runtime Adapter</h2>
-          <p>请在已接入 Adapter 的 BOE 页面刷新快照。已有 AI 会话仍可从左侧进入查看。</p>
-        </div>
-        <section v-if="view === 'overview' && snapshot" class="section">
-          <h2>单据概览</h2>
-          <div class="metric-grid">
-            <article><span>项目</span><strong>{{ snapshot.meta.projectCode }}</strong></article>
-            <article><span>环境</span><strong>{{ snapshot.meta.environment }}</strong></article>
-            <article><span>BOE 类型</span><strong>{{ snapshot.meta.boeTypeCode || '—' }}</strong></article>
-            <article><span>单据状态</span><strong>{{ snapshot.meta.boeStatus || '—' }}</strong></article>
-            <article><span>字段数量</span><strong>{{ allAreas.reduce((sum, area) => sum + area.fields.length, 0) }}</strong></article>
-            <article><span>诊断问题</span><strong>{{ report?.summary.issues ?? 0 }}</strong></article>
-          </div>
-          <h3>版本信息</h3>
-          <div class="table-scroll version-list">
-            <table class="data-table">
-              <thead><tr><th>组件</th><th>版本</th></tr></thead>
-              <tbody>
-                <tr v-for="row in versionRows" :key="row.name">
-                  <td>{{ row.name }}</td><td>{{ row.version ?? '未采集' }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <DismissibleNotice v-if="snapshot.warnings?.length" :notice-key="`${snapshot.instanceId}:${snapshot.warnings.join()}`" class="warnings">
-            <p v-for="warning in snapshot.warnings" :key="warning">
-              {{ warning }}
-            </p>
-          </DismissibleNotice>
-        </section>
+      <main class="boe-main content" :class="{ 'content-ai': view === 'ai' }">
+        <EmptyState
+          v-if="!snapshot && !loading && view !== 'ai'"
+          :loading="loading"
+          :ai-busy="aiBusy"
+          @refresh="refresh"
+          @open-ai-history="openAiHistory"
+        />
+        <OverviewView
+          v-if="view === 'overview' && snapshot"
+          :snapshot="snapshot"
+          :field-count="totalFieldCount"
+          :issue-count="report?.summary.issues ?? 0"
+          :version-rows="versionRows"
+          @open-issues="view = 'issues'"
+        />
 
-        <section v-if="view === 'fields'" class="field-layout">
+        <section v-if="view === 'fields'" class="field-layout" :class="{ 'has-selection': Boolean(selectedArea || selectedField) }">
           <aside class="field-tree">
             <input v-model="fieldSearch" placeholder="搜索字段编码、名称或类型">
             <div v-for="area in areas" :key="area.areaCode" class="area-group">
@@ -689,6 +660,15 @@ onBeforeUnmount(() => {
             </div>
           </aside>
           <section class="property-panel">
+            <button
+              v-if="selectedArea || selectedField"
+              type="button"
+              class="boe-btn boe-btn-secondary boe-field-back"
+              @click="selectedArea = undefined; selectedField = undefined"
+            >
+              <ArrowLeft :size="14" :stroke-width="1.75" />
+              <span>返回字段列表</span>
+            </button>
             <DismissibleNotice v-if="pickerActive" :notice-key="pickerMode" class="picker-tip">
               请在被检查页面中点击一个 BOE {{ pickerMode === 'area' ? '区域' : '字段' }}，按 Esc 可取消。
             </DismissibleNotice>
@@ -697,7 +677,7 @@ onBeforeUnmount(() => {
             </div>
             <template v-else-if="selectedField">
               <h2>{{ (selectedField.field as any).fieldName || selectedField.selection.fieldCode }}</h2>
-              <p class="muted">
+              <p class="muted boe-mono">
                 {{ selectedField.selection.areaCode }}.{{ selectedField.selection.fieldCode }} · 第 {{ selectedField.selection.rowIndex + 1 }} 行
               </p>
               <p v-if="selectedDuplicate && selectedDuplicate.duplicateCount > 1" class="duplicate-notice">
@@ -711,17 +691,36 @@ onBeforeUnmount(() => {
             </template>
             <template v-else-if="selectedArea">
               <h2>{{ (selectedArea.area as any).areaName || selectedArea.areaCode }}</h2>
-              <p class="muted">
+              <p class="muted boe-mono">
                 {{ selectedArea.areaCode }} · 区域配置
               </p>
             </template>
             <template v-if="selectedArea || selectedField">
-              <button @click="selectedField ? openAiConversation({ kind: 'field', ...selectedField.selection }) : selectedArea && openAiConversation({ kind: 'area', areaCode: selectedArea.areaCode })">
-                新建 AI 分析
-              </button>
-              <button @click="selectedField ? openAiConversation({ kind: 'field', ...selectedField.selection }, true) : selectedArea && openAiConversation({ kind: 'area', areaCode: selectedArea.areaCode }, true)">
-                追加到当前 AI 分析
-              </button>
+              <div class="boe-toolbar">
+                <button
+                  type="button"
+                  class="boe-btn boe-btn-secondary"
+                  @click="selectedField ? openAiConversation({ kind: 'field', ...selectedField.selection }) : selectedArea && openAiConversation({ kind: 'area', areaCode: selectedArea.areaCode })"
+                >
+                  <Sparkles :size="13" :stroke-width="1.75" />
+                  <span>新建 AI 分析</span>
+                </button>
+                <button
+                  type="button"
+                  class="boe-btn boe-btn-secondary"
+                  @click="selectedField ? openAiConversation({ kind: 'field', ...selectedField.selection }, true) : selectedArea && openAiConversation({ kind: 'area', areaCode: selectedArea.areaCode }, true)"
+                >
+                  <span>追加到当前 AI 分析</span>
+                </button>
+                <button
+                  type="button"
+                  class="boe-btn boe-btn-ghost"
+                  @click="openSelectionJsonSheet"
+                >
+                  <Braces :size="13" :stroke-width="1.75" />
+                  <span>查看原始 JSON</span>
+                </button>
+              </div>
               <div class="property-tabs" role="tablist" :aria-label="selectedArea ? '区域配置分类' : '字段配置分类'">
                 <button
                   v-for="tab in propertyTabs"
@@ -734,7 +733,7 @@ onBeforeUnmount(() => {
                   {{ tab.label }}
                 </button>
               </div>
-              <article v-if="propertyTab !== 'raw' && activePropertyGroup" class="property-group">
+              <article v-if="activePropertyGroup" class="property-group">
                 <h3>{{ activePropertyGroup.label }}</h3>
                 <dl>
                   <template v-for="item in activePropertyGroup.items" :key="item.code">
@@ -752,207 +751,27 @@ onBeforeUnmount(() => {
                   </template>
                 </dl>
               </article>
-              <p v-else-if="propertyTab !== 'raw'" class="tab-empty">
+              <p v-else class="tab-empty">
                 当前{{ selectedArea ? '区域' : '字段' }}没有此分类配置。
               </p>
-              <div v-else class="raw-field-config">
-                <pre>{{ pretty(selectedArea?.area ?? selectedField?.field) }}</pre>
-              </div>
             </template>
           </section>
         </section>
 
-        <section v-if="view === 'rules'" class="section rule-diagnostics">
-          <div class="section-header rule-header">
-            <div>
-              <h2>规则诊断</h2>
-              <p class="muted">
-                {{ ruleTab === 'calculation' ? '这里展示计算配置和依赖字段的当前值。计算结果是否正确，需要结合页面实际计算过程核对。' : '只解析配置与已有运行态证据，不执行校验、计算或关联申请转换。' }}
-              </p>
-            </div>
-            <div class="rule-switches">
-              <label><input v-model="onlyRuleIssues" type="checkbox"> 只看问题</label>
-              <label><input v-model="showRuleTechnical" type="checkbox"> 显示技术详情</label>
-            </div>
-          </div>
-          <div class="property-tabs rule-tabs" role="tablist" aria-label="规则诊断分类">
-            <button
-              v-for="tab in ruleTabs"
-              :key="tab.key"
-              role="tab"
-              :aria-selected="ruleTab === tab.key"
-              :class="{ active: ruleTab === tab.key }"
-              @click="ruleTab = tab.key"
-            >
-              {{ tab.label }}
-            </button>
-          </div>
-          <div v-if="activeRuleModel" class="metric-grid rule-metrics">
-            <article><span>诊断条目</span><strong>{{ activeRuleModel.metrics.total }}</strong></article>
-            <article><span>确定问题</span><strong>{{ activeRuleModel.metrics.issues }}</strong></article>
-            <article><span>{{ unverifiedLabel }}</span><strong>{{ activeRuleModel.metrics.unverified }}</strong></article>
-            <article><span>可定位字段</span><strong>{{ activeRuleModel.metrics.locatable }}</strong></article>
-          </div>
-          <p v-if="activeRuleModel?.truncatedAreas.length" class="truncate-tip">
-            {{ activeRuleModel.truncatedAreas.map((item) => `${item.areaCode} 仅分析前 ${item.displayedRows}/${item.totalRows} 行`).join('；') }}
-          </p>
-          <div v-if="ruleGroups.length" class="diagnostic-groups">
-            <details v-for="group in ruleGroups" :key="group.areaCode" class="diagnostic-area" open>
-              <summary>
-                <strong>{{ group.areaName }}</strong>
-                <span>{{ group.areaCode }} · {{ group.entries.length }} 条</span>
-              </summary>
-              <details
-                v-for="(entry, index) in group.entries"
-                :key="`${entry.id}-${entry.fieldCode}-${entry.rowIndex}-${index}`"
-                class="diagnostic-entry"
-                :class="diagnosticClass(entry)"
-              >
-                <summary>
-                  <span class="diagnostic-status">{{ entry.state === 'issue' ? '问题' : entry.state === 'unverified' ? unverifiedLabel : '已观察' }}</span>
-                  <span class="diagnostic-title">{{ entry.summary }}</span>
-                  <button
-                    v-if="entry.areaCode && entry.fieldCode"
-                    type="button"
-                    class="locate-button"
-                    @click.prevent.stop="locateDiagnostic(entry)"
-                  >
-                    定位字段
-                  </button>
-                </summary>
-                <div class="diagnostic-body">
-                  <p v-if="entry.id !== 'CALCULATION_RESULT_UNVERIFIED' || entry.state !== 'unverified'">
-                    {{ entry.detail }}
-                  </p>
-                  <details v-for="dependency in entry.dependencyDetails" :key="dependency.reference" class="dependency-detail">
-                    <summary class="dependency-summary">
-                      <span class="dependency-summary-title">{{ dependency.fieldName }}（{{ dependency.reference }}） · {{ dependency.purpose }}</span>
-                      <span class="dependency-summary-value" :title="dependencySummary(dependency)">{{ dependencySummary(dependency) }}</span>
-                    </summary>
-                    <p>{{ dependency.areaName }} · {{ dependency.resolution }}</p>
-                    <div class="value-list">
-                      <div v-for="value in dependency.values" :key="value.rowIndex" class="dependency-value-row">
-                        <div class="dependency-value-content">
-                          <span class="muted">第 {{ value.rowIndex + 1 }} 行 · </span>
-                          当前值为：{{ value.status === 'value' ? propertyValue(value.value) : value.status === 'missing' ? '字段不存在' : value.status === 'truncated' ? '数据已截断' : '未采集' }}
-                          <span v-if="hasDisplayText(value.description, value.value)"> · 显示文本：{{ propertyValue(value.description) }}</span>
-                        </div>
-                        <div class="dependency-value-actions">
-                          <button @click="locateSelection({ kind: 'field', areaCode: dependency.areaCode, fieldCode: dependency.fieldCode, rowIndex: value.rowIndex })">
-                            定位
-                          </button>
-                          <button @click="openAiConversation({ kind: 'field', areaCode: dependency.areaCode, fieldCode: dependency.fieldCode, rowIndex: value.rowIndex })">
-                            新建 AI 分析
-                          </button>
-                          <button @click="openAiConversation({ kind: 'field', areaCode: dependency.areaCode, fieldCode: dependency.fieldCode, rowIndex: value.rowIndex }, true)">
-                            追加到当前分析
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                    <p v-if="dependency.omittedRows">
-                      另有 {{ dependency.omittedRows }} 行未展示。
-                    </p>
-                  </details>
-                  <template v-if="showRuleTechnical">
-                    <p class="evidence-title">
-                      证据路径
-                    </p>
-                    <code v-for="path in entry.evidencePaths" :key="path">{{ path }}</code>
-                    <pre v-if="entry.technicalDetail !== undefined">{{ pretty(entry.technicalDetail) }}</pre>
-                  </template>
-                </div>
-              </details>
-              <p v-if="group.truncated" class="truncate-tip">
-                当前区域仅展示前 50 条，另有 {{ group.truncated }} 条已截断。
-              </p>
-            </details>
-          </div>
-          <p v-else class="placeholder">
-            {{ ruleEmptyMessage }}
-          </p>
-        </section>
-
-        <section v-if="view === 'issues'" class="section issues-panel">
-          <div class="section-header">
-            <h2>问题列表</h2><span class="muted">{{ filteredIssues.length }} 条（跨区域问题去重）</span>
-          </div>
-          <div class="tool-actions issue-filters">
-            <select v-model="issueArea" aria-label="问题区域">
-              <option value="">
-                全部区域
-              </option>
-              <option v-for="area in allAreas" :key="area.areaCode" :value="area.areaCode">
-                {{ area.areaName }} · {{ area.areaCode }}
-              </option>
-              <option value="__global">
-                全局／未定位
-              </option>
-            </select>
-            <select v-model="issueType" aria-label="问题类型">
-              <option value="">
-                全部类型
-              </option><option value="field">
-                字段问题
-              </option><option value="rule">
-                规则问题
-              </option>
-            </select>
-            <select v-model="issueFilter" aria-label="问题级别">
-              <option value="all">
-                全部问题
-              </option><option value="error">
-                错误
-              </option><option value="warning">
-                警告
-              </option><option value="info">
-                提示
-              </option><option value="skipped">
-                未验证／跳过
-              </option>
-            </select>
-            <input v-model="issueSearch" placeholder="搜索问题、字段或规则编码" aria-label="搜索问题">
-          </div>
-          <details v-for="group in issueGroups" :key="group.code" class="diagnostic-area" open>
-            <summary><strong>{{ group.name }} <small>{{ group.code === '__global' ? '' : group.code }}</small></strong><span>本页 {{ group.items.length }} 条</span></summary>
-            <div class="issue-group-content">
-              <template v-for="type in ['field', 'rule']" :key="type">
-                <h3 v-if="group.items.some((item) => item.type === type)">
-                  {{ type === 'field' ? '字段问题' : '规则问题' }}
-                </h3>
-                <article v-for="item in group.items.filter((entry) => entry.type === type)" :key="item.id" class="issue-card" :class="evaluationClass(item.evaluation)">
-                  <div class="issue-title">
-                    <span>{{ item.evaluation.severity || item.evaluation.status }}</span><strong>{{ item.categoryLabel }}</strong><small>{{ item.evaluation.ruleId }}</small>
-                  </div>
-                  <p>{{ item.evaluation.summary }}</p><p v-if="item.evaluation.reason" class="muted">
-                    {{ item.evaluation.reason }}
-                  </p>
-                  <div class="tool-actions">
-                    <button v-for="target in item.targets" :key="JSON.stringify(target.selection)" @click="selectField(target.selection, true)">
-                      查看字段配置 · {{ target.label }}
-                    </button>
-                  </div>
-                  <details><summary>证据路径</summary><code v-for="path in item.evaluation.evidencePaths" :key="path">{{ path }}</code></details>
-                </article>
-              </template>
-            </div>
-          </details>
-          <div v-if="filteredIssues.length > issuePageSize" class="list-pagination">
-            <button :disabled="issuePage === 1" @click="issuePage -= 1">
-              上一页
-            </button>
-            <span>第 {{ issuePage }} / {{ issuePageCount }} 页 · 每页最多 {{ issuePageSize }} 条问题</span>
-            <button :disabled="issuePage === issuePageCount" @click="issuePage += 1">
-              下一页
-            </button>
-          </div>
-          <p v-if="!filteredIssues.length" class="placeholder">
-            当前筛选条件下没有问题。
-          </p>
-        </section>
+        <IssuesView
+          v-if="view === 'issues'"
+          :items="presentedIssues"
+          :areas="allAreas"
+          :can-locate-page="Boolean(status?.capabilities?.includes('locate-selection'))"
+          @select-field="selectField($event, true)"
+          @locate-page="locatePageField"
+          @open-detail="openIssueSheet"
+        />
 
         <section v-if="view === 'travel'" class="section">
-          <h2>差旅标准</h2>
+          <h2 class="boe-section-title">
+            差旅标准
+          </h2>
           <div v-if="!snapshot?.travel" class="placeholder">
             当前实例未注册差旅 Collector。
           </div>
@@ -978,44 +797,46 @@ onBeforeUnmount(() => {
               </p>
             </template>
             <template v-if="activeTravel">
-              <article class="travel-business-summary">
-                <div class="travel-summary-heading">
-                  <h3>业务摘要</h3>
-                  <span v-if="travelView.person.postName" class="travel-person-post">{{ travelView.person.postName }}</span>
-                </div>
-                <p class="travel-summary-conclusion">
-                  {{ travelView.businessSummary.conclusion }}
-                </p>
-                <div class="prerequisite-grid" :class="{ legacy: travelView.legacy }">
-                  <div v-for="item in travelView.businessSummary.prerequisites" :key="item.label" :class="{ missing: !item.satisfied }">
-                    <span>{{ item.label === '日期' ? '行程天数' : item.label }}</span><strong :title="item.value">{{ item.value }}</strong>
+              <PanelFrame style="margin-bottom: 16px;">
+                <article class="travel-business-summary">
+                  <div class="travel-summary-heading">
+                    <h3>业务摘要</h3>
+                    <span v-if="travelView.person.postName" class="travel-person-post">{{ travelView.person.postName }}</span>
                   </div>
-                  <div v-if="!travelView.legacy">
-                    <span>标准条目</span><strong>{{ travelView.metrics.standardCount }} 条</strong>
+                  <p class="travel-summary-conclusion">
+                    {{ travelView.businessSummary.conclusion }}
+                  </p>
+                  <div class="prerequisite-grid" :class="{ legacy: travelView.legacy }">
+                    <div v-for="item in travelView.businessSummary.prerequisites" :key="item.label" :class="{ missing: !item.satisfied }">
+                      <span>{{ item.label === '日期' ? '行程天数' : item.label }}</span><strong class="boe-mono" :title="item.value">{{ item.value }}</strong>
+                    </div>
+                    <div v-if="!travelView.legacy">
+                      <span>标准条目</span><strong class="boe-mono">{{ travelView.metrics.standardCount }} 条</strong>
+                    </div>
                   </div>
-                </div>
-                <div class="travel-summary-status">
-                  <p v-if="!travelView.legacy" class="travel-match-counts">
-                    <span>已匹配 <strong>{{ travelView.businessSummary.matchedRows }}</strong> 行</span>
-                    <span :class="{ 'text-error': travelView.businessSummary.unmatchedRows > 0 }">未匹配 <strong>{{ travelView.businessSummary.unmatchedRows }}</strong> 行</span>
-                    <span :class="{ 'text-error': travelView.businessSummary.exceededRows > 0 }">超标准 <strong>{{ travelView.businessSummary.exceededRows }}</strong> 行</span>
-                  </p>
-                  <p class="travel-cache-count">
-                    {{ activeTravel.requestEvidence === 'cache' ? '缓存结果关联' : '请求命中' }}：
-                    <strong v-if="travelView.legacy">未采集历史</strong>
-                    <strong v-else-if="snapshot.travel.mode === 'multi' && !activeTravel.standardRequests">未采集缓存</strong>
-                    <strong v-else>{{ travelView.metrics.matchedRequestCount }}/{{ travelView.metrics.requestCount }}</strong>
-                  </p>
-                </div>
-                <LazyDetails :key="activeTravelKey" class="travel-person-details" summary="人员详情 · 查看完整身份信息">
-                  <dl>
-                    <div><dt>姓名</dt><dd>{{ travelView.person.employeeName || '—' }}</dd></div>
-                    <div><dt>岗位</dt><dd>{{ travelView.person.postName || '—' }}</dd></div>
-                    <div><dt>人员 ID</dt><dd>{{ travelView.person.employeeId || '—' }}</dd></div>
-                    <div><dt>岗位 ID</dt><dd>{{ travelView.person.postId || '—' }}</dd></div>
-                  </dl>
-                </LazyDetails>
-              </article>
+                  <div class="travel-summary-status">
+                    <p v-if="!travelView.legacy" class="travel-match-counts">
+                      <span>已匹配 <strong class="boe-mono">{{ travelView.businessSummary.matchedRows }}</strong> 行</span>
+                      <span :class="{ 'text-error': travelView.businessSummary.unmatchedRows > 0 }">未匹配 <strong class="boe-mono">{{ travelView.businessSummary.unmatchedRows }}</strong> 行</span>
+                      <span :class="{ 'text-error': travelView.businessSummary.exceededRows > 0 }">超标准 <strong class="boe-mono">{{ travelView.businessSummary.exceededRows }}</strong> 行</span>
+                    </p>
+                    <p class="travel-cache-count">
+                      {{ activeTravel.requestEvidence === 'cache' ? '缓存结果关联' : '请求命中' }}：
+                      <strong v-if="travelView.legacy">未采集历史</strong>
+                      <strong v-else-if="snapshot.travel.mode === 'multi' && !activeTravel.standardRequests">未采集缓存</strong>
+                      <strong v-else class="boe-mono">{{ travelView.metrics.matchedRequestCount }}/{{ travelView.metrics.requestCount }}</strong>
+                    </p>
+                  </div>
+                  <LazyDetails :key="activeTravelKey" class="travel-person-details" summary="人员详情 · 查看完整身份信息">
+                    <dl>
+                      <div><dt>姓名</dt><dd>{{ travelView.person.employeeName || '—' }}</dd></div>
+                      <div><dt>岗位</dt><dd>{{ travelView.person.postName || '—' }}</dd></div>
+                      <div><dt>人员 ID</dt><dd>{{ travelView.person.employeeId || '—' }}</dd></div>
+                      <div><dt>岗位 ID</dt><dd>{{ travelView.person.postId || '—' }}</dd></div>
+                    </dl>
+                  </LazyDetails>
+                </article>
+              </PanelFrame>
 
               <template v-if="travelView.legacy">
                 <h3>当前人员逐行差旅标准</h3>
@@ -1115,11 +936,14 @@ onBeforeUnmount(() => {
           </template>
         </section>
 
-        <section v-if="view === 'runtime' && snapshot" class="section">
-          <h2>运行时数据</h2>
-          <h3>原始单据数据</h3><pre>{{ pretty(snapshot.runtime.rawBillData) }}</pre>
-          <h3>格式化 DTO <small>({{ snapshot.runtime.formattedDtoStatus }})</small></h3><pre>{{ pretty(snapshot.runtime.formattedBoeDto) }}</pre>
-        </section>
+        <RuntimeDataView
+          v-if="view === 'runtime' && snapshot"
+          :key="snapshot.instanceId"
+          :snapshot="snapshot"
+          :can-locate-page="Boolean(status?.capabilities?.includes('locate-selection'))"
+          @select-field="selectField($event, true)"
+          @locate-page="locatePageField"
+        />
 
         <TracePanel
           v-show="view === 'trace'"
@@ -1148,5 +972,76 @@ onBeforeUnmount(() => {
         />
       </main>
     </div>
+
+    <PanelSheet
+      :open="Boolean(detailSheet)"
+      :title="detailSheet?.title ?? ''"
+      :subtitle="detailSheet?.subtitle"
+      @close="detailSheet = undefined"
+    >
+      <template v-if="detailSheet">
+        <div v-if="detailSheet.severity || detailSheet.designerLocation" class="boe-sheet-meta">
+          <span v-if="detailSheet.severity" class="boe-issue-severity" :class="detailSheet.severityTone">{{ detailSheet.severity }}</span>
+          <span v-if="detailSheet.designerLocation" class="boe-badge">{{ detailSheet.designerLocation }}</span>
+        </div>
+        <p v-if="detailSheet.summary">
+          {{ detailSheet.summary }}
+        </p>
+        <div v-if="detailSheet.facts?.length" class="boe-sheet-block">
+          <h4>对照事实</h4>
+          <div class="boe-issue-facts">
+            <span
+              v-for="(fact, idx) in detailSheet.facts"
+              :key="`${fact.label}-${idx}`"
+              class="boe-issue-fact"
+              :class="fact.tone ? `tone-${fact.tone}` : undefined"
+            >
+              <b>{{ fact.label }}</b>
+              <i>{{ fact.value }}</i>
+            </span>
+          </div>
+        </div>
+        <div v-if="detailSheet.impact || detailSheet.actionGuide" class="boe-sheet-block boe-issue-guide">
+          <h4>业务影响与修改建议</h4>
+          <p v-if="detailSheet.impact">
+            <span>影响：</span>{{ detailSheet.impact }}
+          </p>
+          <p v-if="detailSheet.actionGuide">
+            <span>建议：</span>{{ detailSheet.actionGuide }}
+          </p>
+        </div>
+        <div v-if="detailSheet.evidencePaths?.length" class="boe-sheet-block">
+          <h4>证据路径</h4>
+          <div class="boe-sheet-code-list">
+            <code v-for="path in detailSheet.evidencePaths" :key="path">{{ path }}</code>
+          </div>
+        </div>
+        <div class="boe-sheet-block">
+          <h4>完整 JSON</h4>
+          <pre>{{ detailSheet.jsonText }}</pre>
+        </div>
+      </template>
+
+      <template #footer>
+        <button
+          type="button"
+          class="boe-btn boe-btn-secondary"
+          @click="detailSheet && copyText(detailSheet.jsonText)"
+        >
+          <Check v-if="sheetCopied" :size="13" :stroke-width="1.75" />
+          <Copy v-else :size="13" :stroke-width="1.75" />
+          <span>{{ sheetCopied ? '已复制' : '复制 JSON' }}</span>
+        </button>
+        <button
+          type="button"
+          class="boe-btn boe-btn-primary"
+          :disabled="aiBusy || loading"
+          @click="sendSheetToAi"
+        >
+          <Sparkles :size="13" :stroke-width="1.75" />
+          <span>发送至 AI 分析</span>
+        </button>
+      </template>
+    </PanelSheet>
   </div>
 </template>

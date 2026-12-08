@@ -161,14 +161,210 @@ describe('字段规则', () => {
     expect(status([])).toBe('issue');
   });
 
-  it('识别必填隐藏、空只读、计算引用和 trans 冲突', () => {
+  it('静态隐藏的必填空只读字段不误报，仍识别计算引用与 trans 冲突', () => {
     const results = evaluateFieldRules(createSnapshot());
     const issueIds = results.filter(({ status }) => status === 'issue').map(({ ruleId }) => ruleId);
-    expect(issueIds).toContain('FIELD_REQUIRED_HIDDEN');
-    expect(issueIds).toContain('FIELD_REQUIRED_READONLY_EMPTY');
+    expect(issueIds).not.toContain('FIELD_REQUIRED_HIDDEN');
+    expect(issueIds).not.toContain('FIELD_REQUIRED_READONLY_EMPTY');
     expect(issueIds).toContain('FIELD_COMPUTE_REFERENCE_MISSING');
     expect(issueIds).toContain('FIELD_TRANS_TARGET_CONFLICT');
     expect(issueIds).not.toContain('FIELD_ROW_KEY_MISSING');
+  });
+
+  it('按 BOE 真实校验边界判断必填隐藏、可见必填空只读、查看态与隐藏区域', () => {
+    // 1. 动态显隐 + 当前隐藏 + 必填 + 只读空值 -> FIELD_REQUIRED_HIDDEN 为 info，READONLY_EMPTY 不误报
+    const dynamicHidden = createSnapshot();
+    dynamicHidden.config.template = [{
+      areaCode: 'boeHeader',
+      areaFields: [{
+        fieldCode: 'amount',
+        fieldType: 'number',
+        require: true,
+        currentShow: false,
+        currentEdit: false,
+        show: { method: 'every', conditions: [{ code: 'boeHeader.source', value: 'B' }] },
+      }],
+    }];
+    const dynResults = evaluateFieldRules(dynamicHidden);
+    expect(dynResults.find(({ ruleId }) => ruleId === 'FIELD_REQUIRED_HIDDEN')).toMatchObject({
+      status: 'issue',
+      severity: 'info',
+    });
+    expect(dynResults.find(({ ruleId }) => ruleId === 'FIELD_REQUIRED_READONLY_EMPTY')?.status).toBe('passed');
+
+    // 2. 可见 + 必填 + 只读 + 当前值为空 -> FIELD_REQUIRED_READONLY_EMPTY 为 error
+    const visibleReadonly = createSnapshot();
+    visibleReadonly.config.template = [{
+      areaCode: 'boeHeader',
+      areaFields: [{
+        fieldCode: 'amount',
+        fieldType: 'number',
+        require: true,
+        currentShow: true,
+        currentEdit: false,
+      }],
+    }];
+    expect(evaluateFieldRules(visibleReadonly).find(({ ruleId }) => ruleId === 'FIELD_REQUIRED_READONLY_EMPTY')).toMatchObject({
+      status: 'issue',
+      severity: 'error',
+    });
+
+    // 3. 查看态（boeStatus='view'）或隐藏区域（area.currentShow=false）均不触发必填阻断
+    const viewSnapshot = structuredClone(visibleReadonly);
+    viewSnapshot.meta.boeStatus = 'view';
+    expect(evaluateFieldRules(viewSnapshot).find(({ ruleId }) => ruleId === 'FIELD_REQUIRED_READONLY_EMPTY')?.status).toBe('passed');
+
+    const hiddenAreaSnapshot = structuredClone(visibleReadonly);
+    (hiddenAreaSnapshot.config.template[0] as Record<string, JsonValue>).currentShow = false;
+    expect(evaluateFieldRules(hiddenAreaSnapshot).find(({ ruleId }) => ruleId === 'FIELD_REQUIRED_READONLY_EMPTY')?.status).toBe('passed');
+  });
+
+  function mileageSnapshot(rawBillData: JsonValue): BoeInspectionSnapshot {
+    const snapshot = createSnapshot();
+    snapshot.meta.boeStatus = 'approval';
+    snapshot.runtime.rawBillData = rawBillData;
+    snapshot.config.template = [{ areaCode: 'mileage', areaFields: [{
+      fieldCode: 'mileage', fieldName: '里程数', fieldType: 'num', isRequire: true,
+      isEdit: true, isApproveEdit: false, isAuditEdit: false, defaultInit: 0,
+    }] }];
+    snapshot.config.fieldRuntimeStates = [{
+      areaCode: 'mileage', fieldCode: 'mileage', rowIndex: 0, visible: true, required: true, editable: false,
+    }];
+    return snapshot;
+  }
+
+  const mileageRule = (snapshot: BoeInspectionSnapshot) => evaluateFieldRules(snapshot)
+    .find(({ ruleId }) => ruleId === 'FIELD_REQUIRED_READONLY_EMPTY');
+
+  it.each<JsonValue>([{ mileage: [] }, {}])('没有实际里程行时不把占位状态当作字段级拦截：%j', (rawBillData) => {
+    expect(mileageRule(mileageSnapshot(rawBillData))?.status).toBe('passed');
+  });
+
+  it('审批时实际存在的空行仍检查，只读查看和打印不报错', () => {
+    const snapshot = mileageSnapshot({ mileage: [{ mileage: '' }] });
+    expect(mileageRule(snapshot)).toMatchObject({ status: 'issue', severity: 'error' });
+
+    snapshot.meta.boeStatus = 'print';
+    expect(mileageRule(snapshot)?.status).toBe('passed');
+
+    snapshot.meta.boeStatus = 'approval';
+    snapshot.overview = { pageStatus: 'view' };
+    expect(mileageRule(snapshot)?.status).toBe('passed');
+  });
+
+  const multiSourceIssues = (snapshot: BoeInspectionSnapshot) => evaluateFieldRules(snapshot)
+    .filter(({ ruleId, status }) => ruleId === 'FIELD_TRANS_MULTI_SOURCE_CONFLICT' && status === 'issue');
+
+  it.each(['leId', 'boeHeader.leId'])('自身写回 %s 不计入来源，仍提示两个其他字段的写入冲突', (to) => {
+    const snapshot = createSnapshot();
+    const areaFields = [
+      { fieldCode: 'leId', trans: [{ from: 'id', to }] },
+      { fieldCode: 'employeeId', trans: [{ from: 'companyId', to: 'leId' }] },
+    ];
+    snapshot.config.template = [{ areaCode: 'boeHeader', areaFields }];
+    expect(multiSourceIssues(snapshot)).toEqual([]);
+
+    areaFields.push({ fieldCode: 'departmentId', trans: [{ from: 'companyId', to: 'leId' }] });
+    expect(multiSourceIssues(snapshot)).toEqual([expect.objectContaining({
+      severity: 'warning',
+      actual: expect.objectContaining({ target: 'boeHeader.leId', sources: [
+        expect.objectContaining({ fieldCode: 'employeeId' }),
+        expect.objectContaining({ fieldCode: 'departmentId' }),
+      ] }),
+      evidencePaths: [
+        'config.template.0.areaFields.0',
+        'config.template.0.areaFields.1.trans',
+        'config.template.0.areaFields.2.trans',
+      ],
+    })]);
+  });
+
+  it('不同字段的 trans、数据源、页签和扩展映射共用目标时，只按目标报一条警告', () => {
+    const snapshot = createSnapshot();
+    const trans = [{ from: 'account', to: 'bankAccount' }];
+    snapshot.config.template = [{ areaCode: 'header', areaFields: [
+      { fieldCode: 'bankAccount' },
+      { fieldCode: 'vendor', trans: JSON.stringify(trans) },
+      { fieldCode: 'contract', dataSource: JSON.stringify({ trans }) },
+      { fieldCode: 'payee', tabs: [{ trans }, { trans }] },
+      { fieldCode: 'extra', extendConfig: JSON.stringify({ trans, tabs: [{ trans }] }) },
+    ] }];
+    const issues = multiSourceIssues(snapshot);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      severity: 'warning',
+      actual: { target: 'header.bankAccount', sources: [
+        { fieldCode: 'vendor' },
+        { fieldCode: 'contract' },
+        { fieldCode: 'payee' },
+        { fieldCode: 'extra' },
+      ] },
+      evidencePaths: [
+        'config.template.0.areaFields.0',
+        'config.template.0.areaFields.1.trans',
+        'config.template.0.areaFields.2.dataSource.trans',
+        'config.template.0.areaFields.3.tabs.0.trans',
+        'config.template.0.areaFields.3.tabs.1.trans',
+        'config.template.0.areaFields.4.extendConfig.trans',
+        'config.template.0.areaFields.4.extendConfig.tabs.0.trans',
+      ],
+    });
+  });
+
+  it('关联申请 dataTrans 不计入多来源，混合普通 trans 时也只统计普通 trans', () => {
+    const snapshot = createSnapshot();
+    const newMapping = { assignArea: 'detail', assignData: [{ fromAreaCode: 'applyDetail', fromFieldCode: 'total', toFieldCode: 'amount' }] };
+    snapshot.config.template = [
+      { areaCode: 'header', areaFields: [
+        { fieldCode: 'applyNew', applyBoeConfig: { dataTrans: [newMapping] } },
+        { fieldCode: 'applyOld', applyBoeConfig: JSON.stringify({ dataTrans: [{ fromAreaCode: 'applyHeader', fromFieldCode: 'total', toAreaCode: 'detail', toFieldCode: 'amount' }] }) },
+      ] },
+      { areaCode: 'detail', areaFields: [
+        { fieldCode: 'amount' },
+        { fieldCode: 'expense', trans: [{ from: 'defaultAmount', to: 'amount' }] },
+      ] },
+    ];
+    const detail = snapshot.config.template[1] as { areaFields: JsonValue[] };
+    expect(multiSourceIssues(snapshot)).toEqual([]);
+
+    const expense = detail.areaFields.pop()!;
+    expect(multiSourceIssues(snapshot)).toEqual([]);
+
+    detail.areaFields.push(expense, { fieldCode: 'project', trans: [{ from: 'defaultAmount', to: 'amount' }] });
+    expect(multiSourceIssues(snapshot)).toEqual([expect.objectContaining({
+      severity: 'warning',
+      actual: expect.objectContaining({ target: 'detail.amount', sources: [
+        expect.objectContaining({ fieldCode: 'expense' }),
+        expect.objectContaining({ fieldCode: 'project' }),
+      ] }),
+      evidencePaths: [
+        'config.template.1.areaFields.0',
+        'config.template.1.areaFields.1.trans',
+        'config.template.1.areaFields.2.trans',
+      ],
+    })]);
+  });
+
+  it('同一逻辑字段、被覆盖的页签及不同区域的同名目标不会误报多源冲突', () => {
+    const snapshot = createSnapshot();
+    const trans = [{ from: 'code', to: 'amount' }];
+    snapshot.config.template = [
+      { areaCode: 'header', areaFields: [
+        { fieldCode: 'amount' },
+        { fieldCode: 'vendor', tabs: [{ trans }, { trans }] },
+        { fieldCode: 'vendor', isShow: false, trans: [...trans, { from: 'name', to: 'amount' }] },
+        { fieldCode: 'overridden', tabs: [{ trans }], extendConfig: { tabs: [] } },
+      ] },
+      { areaCode: 'detail', areaFields: [{ fieldCode: 'amount' }, { fieldCode: 'expense', trans }] },
+    ];
+    expect(multiSourceIssues(snapshot)).toEqual([]);
+    expect(evaluateFieldRules(snapshot).find(({ ruleId }) => ruleId === 'FIELD_TRANS_TARGET_CONFLICT')?.status).toBe('issue');
+  });
+
+  it('模板未采集时跳过多源冲突检查', () => {
+    const snapshot = createSnapshot();
+    snapshot.meta.compatibility = { collection: { status: 'unavailable' } };
+    expect(evaluateFieldRules(snapshot).find(({ ruleId }) => ruleId === 'FIELD_TRANS_MULTI_SOURCE_CONFLICT')?.status).toBe('skipped');
   });
 
   it('无法观察数据源原始响应时标记 skipped', () => {
@@ -257,5 +453,148 @@ describe('字段规则', () => {
     }];
     const result = evaluateFieldRules(snapshot).find(({ ruleId }) => ruleId === 'FIELD_DATASOURCE_INCOMPLETE');
     expect(result?.status).toBe(status);
+  });
+
+  it('004 主数据、dataSourceId、tabs 与 applyBoeConfig 不误报数据源缺失', () => {
+    const snapshot = createSnapshot();
+    snapshot.config.template = [{
+      areaCode: 'boeHeader',
+      areaFields: [
+        { fieldCode: 'ccId', dataSourceType: '004', dataSourceId: 'MD_CC' },
+        { fieldCode: 'vendorId', dataSourceType: '002', tabs: [{ key: 'emp', requestUrl: '/emp' }] },
+        { fieldCode: 'applyBoeId', dataSourceType: '002', applyBoeConfig: { dataTrans: [] } },
+      ],
+    }];
+    expect(evaluateFieldRules(snapshot).filter(({ ruleId, status }) => ruleId === 'FIELD_DATASOURCE_INCOMPLETE' && status === 'issue')).toEqual([]);
+  });
+
+  it('link/isCascade 字符串 0 或配齐 linkType/dataMappingSchemeId/linkRuleConfig 不误报', () => {
+    const snapshot = createSnapshot();
+    snapshot.config.template = [{
+      areaCode: 'boeHeader',
+      areaFields: [
+        { fieldCode: 'billNo', link: '0' },
+        { fieldCode: 'contractId', link: true, linkType: 'CONTRACT' },
+        { fieldCode: 'outValid', linkType: '1', linkRuleConfig: '{"code":"https://example.com"}' },
+        { fieldCode: 'templateUrl', link: '/boe/#/view?id=${boeHeader.id}' },
+        { fieldCode: 'scanType', isCascade: '0' },
+        { fieldCode: 'city', isCascade: true, dataMappingSchemeId: 'SCHEME_1', beforeFieldRelation: [{ fieldCode: 'country' }] },
+      ],
+    }];
+    const issues = evaluateFieldRules(snapshot).filter(({ status }) => status === 'issue').map(({ ruleId }) => ruleId);
+    expect(issues).not.toContain('FIELD_LINK_CONFIG_INCOMPLETE');
+    expect(issues).not.toContain('FIELD_RELATION_CONFIG_INVALID');
+
+    const missingOutLink = createSnapshot();
+    missingOutLink.config.template = [{
+      areaCode: 'boeHeader',
+      areaFields: [{ fieldCode: 'outInvalid', linkType: '1' }],
+    }];
+    expect(evaluateFieldRules(missingOutLink).find(({ ruleId }) => ruleId === 'FIELD_LINK_CONFIG_INCOMPLETE')).toMatchObject({
+      status: 'issue',
+      severity: 'warning',
+    });
+  });
+
+  it('金额控件字符串数字默认值不误报类型不一致，且计算循环依赖携带精确字段路径', () => {
+    const snapshot = createSnapshot();
+    snapshot.config.template = [{
+      areaCode: 'boeHeaderChild',
+      areaName: '补充信息',
+      areaFields: [
+        { fieldCode: 'actualTaxDeductible', fieldType: 'amount', defaultValue: '0' },
+        { fieldCode: 'vendorId', fieldType: 'table', computed: '${boeHeaderChild.vendorId}' },
+      ],
+    }];
+    const results = evaluateFieldRules(snapshot);
+    expect(results.find(({ ruleId }) => ruleId === 'FIELD_DEFAULT_TYPE_MISMATCH')?.status).toBe('passed');
+    expect(results.find(({ ruleId }) => ruleId === 'FIELD_COMPUTE_CYCLE')).toMatchObject({
+      status: 'issue',
+      evidencePaths: ['config.template.0.areaFields.1'],
+    });
+  });
+
+  it('FIELD_DUPLICATE_IN_AREA 对一显一隐和动态条件互斥重复项降级为 warning', () => {
+    const evaluateDuplicate = (
+      areaFields: JsonValue[],
+      fieldRuntimeStates?: BoeInspectionSnapshot['config']['fieldRuntimeStates'],
+    ) => {
+      const snapshot = createSnapshot();
+      snapshot.config = {
+        template: [{ areaCode: 'boeHeader', areaFields }],
+        ...(fieldRuntimeStates ? { fieldRuntimeStates } : {}),
+      };
+      return evaluateFieldRules(snapshot).find(({ ruleId }) => ruleId === 'FIELD_DUPLICATE_IN_AREA');
+    };
+
+    // 1a. 一显一隐 + 带 fieldIndex 的运行态
+    expect(evaluateDuplicate(
+      [
+        { fieldCode: 'leId', fieldName: '核算主体', isShow: true },
+        { fieldCode: 'leId', fieldName: '核算主体ID', isShow: false },
+      ],
+      [
+        { areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, fieldIndex: 0, visible: true },
+        { areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, fieldIndex: 1, visible: false },
+      ],
+    )?.severity).toBe('warning');
+
+    // 1b. 一显一隐 + 无 fieldIndex 的旧 Adapter 双条运行态
+    expect(evaluateDuplicate(
+      [
+        { fieldCode: 'leId', fieldName: '核算主体', isShow: true },
+        { fieldCode: 'leId', fieldName: '核算主体ID', isShow: false },
+      ],
+      [
+        { areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, visible: true },
+        { areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, visible: false },
+      ],
+    )?.severity).toBe('warning');
+
+    // 1c. 一显一隐 + 仅有单条共享 visible: true 运行态（不应覆盖第 2 项 isShow: false）
+    expect(evaluateDuplicate(
+      [
+        { fieldCode: 'leId', fieldName: '核算主体', isShow: true },
+        { fieldCode: 'leId', fieldName: '核算主体ID', isShow: false },
+      ],
+      [{ areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, visible: true }],
+    )?.severity).toBe('warning');
+
+    // 2. 动态条件互斥（show 对象 / JSON 字符串 / formShow 数组 / extendConfig.show）
+    expect(evaluateDuplicate([
+      { fieldCode: 'vendorId', isShow: true, show: { method: 'every', action: '=', conditions: [{ code: 'boeHeader.onAccountFlag', value: '0' }] } },
+      { fieldCode: 'vendorId', isShow: true, show: '{"method":"every","action":"<>","conditions":[{"code":"boeHeader.onAccountFlag","value":"0"}]}' },
+    ])?.severity).toBe('warning');
+
+    expect(evaluateDuplicate([
+      { fieldCode: 'vendorId', isShow: true },
+      { fieldCode: 'vendorId', isShow: true, formShow: [{ condition: '{}', flag: 1 }] },
+    ])?.severity).toBe('warning');
+
+    expect(evaluateDuplicate([
+      { fieldCode: 'vendorId', isShow: true },
+      { fieldCode: 'vendorId', isShow: true, extendConfig: JSON.stringify({ show: { method: 'some', conditions: [{ code: 'boeHeader.type', value: 'A' }] } }) },
+    ])?.severity).toBe('warning');
+  });
+
+  it('FIELD_DUPLICATE_IN_AREA 在存在两个及以上无条件可见项时保持 error', () => {
+    const evaluateDuplicate = (areaFields: JsonValue[]) => {
+      const snapshot = createSnapshot();
+      snapshot.config = { template: [{ areaCode: 'boeHeader', areaFields }] };
+      return evaluateFieldRules(snapshot).find(({ ruleId }) => ruleId === 'FIELD_DUPLICATE_IN_AREA');
+    };
+
+    // 静态 show: 'true' 与空骨架 conditions: [] 不误判为动态条件
+    expect(evaluateDuplicate([
+      { fieldCode: 'leCode', isShow: true, show: 'true' },
+      { fieldCode: 'leCode', isShow: true, show: { method: 'every', conditions: [] } },
+    ])?.severity).toBe('error');
+
+    // 3 项重复中虽然第 3 项隐藏，但前 2 项均无条件可见，仍应报 error
+    expect(evaluateDuplicate([
+      { fieldCode: 'operationSubTypeId', isShow: true },
+      { fieldCode: 'operationSubTypeId', isShow: true },
+      { fieldCode: 'operationSubTypeId', isShow: false },
+    ])?.severity).toBe('error');
   });
 });

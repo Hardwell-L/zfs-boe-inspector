@@ -65,7 +65,7 @@ const sourceSections = computed(() => ['dataSource', 'mainDataConfig'].includes(
 <style scoped>
 .property-json-view { min-width: 0; }
 details { margin-top: 12px; }
-summary { color: #667086; cursor: pointer; }
-.source-section + .source-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid #e7e8ee; }
-.source-section h4 { margin: 0 0 8px; color: #667086; font-size: 12px; font-weight: 500; }
+summary { color: var(--text-muted); cursor: pointer; }
+.source-section + .source-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.source-section h4 { margin: 0 0 8px; color: var(--text-muted); font-size: 12px; font-weight: 500; }
 </style>

@@ -182,9 +182,10 @@ export class FieldPicker {
       'pointer-events:none',
       `z-index:${INSPECTOR_Z_INDEX}`,
       'box-sizing:border-box',
-      'border:2px solid #635bff',
-      'border-radius:12px',
-      'background:rgba(99,91,255,.12)',
+      'border:2px solid #18181b',
+      'border-radius:8px',
+      'background:rgba(24,24,27,.08)',
+      'box-shadow:0 0 0 1px rgba(255,255,255,.75)',
       'transition:left 60ms linear,top 60ms linear,width 60ms linear,height 60ms linear',
     ].join(';');
 
@@ -198,12 +199,13 @@ export class FieldPicker {
       'transform:translateX(-50%)',
       'pointer-events:none',
       `z-index:${INSPECTOR_Z_INDEX}`,
-      'padding:8px 14px',
-      'border-radius:18px',
-      'background:#4f46e5',
-      'box-shadow:0 6px 18px rgba(15,23,42,.24)',
-      'color:#fff',
-      'font:600 13px/1.2 system-ui,sans-serif',
+      'padding:6px 12px',
+      'border:1px solid #27272a',
+      'border-radius:8px',
+      'background:#18181b',
+      'box-shadow:0 4px 12px rgba(0,0,0,.18)',
+      'color:#f4f4f5',
+      'font:500 12px/1.2 "Inter",-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif',
       'white-space:nowrap',
     ].join(';');
 

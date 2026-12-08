@@ -32,6 +32,7 @@ const FIELD_RULE_IDS = [
   'FIELD_TRANS_INVALID',
   'FIELD_TRANS_TARGET_MISSING',
   'FIELD_TRANS_TARGET_CONFLICT',
+  'FIELD_TRANS_MULTI_SOURCE_CONFLICT',
   'FIELD_PREV_REFERENCE_MISSING',
   'FIELD_NEXT_REFERENCE_MISSING',
   'FIELD_CASCADE_CYCLE',
@@ -56,9 +57,93 @@ const COMPUTE_KEYS = ['computed', 'calculate'];
 
 function booleanValue(value: unknown): boolean | undefined {
   if (typeof value === 'boolean') return value;
-  if (value === 1 || value === '1' || value === 'true') return true;
-  if (value === 0 || value === '0' || value === 'false') return false;
+  if (value === 1) return true;
+  if (value === 0) return false;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (['1', 'true', 'on', 'y'].includes(normalized)) return true;
+    if (['0', 'false', 'off', 'n'].includes(normalized)) return false;
+  }
   return undefined;
+}
+
+type FieldRuntimeState = NonNullable<BoeInspectionSnapshot['config']['fieldRuntimeStates']>[number];
+
+function resolveFieldRuntimeState(
+  states: FieldRuntimeState[] | undefined,
+  areaCode: string,
+  fieldCode: string,
+  rowIndex: number,
+  fieldIndex: number | undefined,
+  duplicateOrdinal: number,
+  duplicateCount: number,
+): FieldRuntimeState | undefined {
+  const matching = (states ?? []).filter(
+    (state) => state.areaCode === areaCode && state.fieldCode === fieldCode && state.rowIndex === rowIndex,
+  );
+  if (matching.length === 0) return undefined;
+  if (matching.some((state) => state.fieldIndex !== undefined)) {
+    return fieldIndex === undefined
+      ? undefined
+      : matching.find((state) => state.fieldIndex === fieldIndex);
+  }
+  if (duplicateCount > 1) {
+    return matching.length === duplicateCount ? matching[duplicateOrdinal - 1] : undefined;
+  }
+  return matching[0];
+}
+
+function hasDynamicShowRule(value: unknown): boolean {
+  if (value === undefined || value === null || value === '') return false;
+  if (booleanValue(value) !== undefined) return false;
+  if (typeof value === 'string') {
+    const parsed = parseMaybeJson(value);
+    if (parsed.error) return true;
+    if (parsed.value !== value) return hasDynamicShowRule(parsed.value);
+    return value.trim() !== '';
+  }
+  if (Array.isArray(value)) return value.length > 0;
+  const rec = asRecord(value);
+  if (!rec || rec.__kind === 'undefined') return false;
+  if (Array.isArray(rec.conditions)) return rec.conditions.length > 0;
+  return Object.keys(rec).length > 0;
+}
+
+function inspectFieldVisibility(
+  field: Record<string, unknown>,
+  runtimeState: FieldRuntimeState | undefined,
+  runtimeStateAvailable: boolean,
+) {
+  const parsedExtend = parseMaybeJson(field.extendConfig);
+  const extendObj = parsedExtend.error ? undefined : asRecord(parsedExtend.value);
+  const hasDynamicCondition = hasDynamicShowRule(field.show)
+    || hasDynamicShowRule(field.formShow)
+    || hasDynamicShowRule(extendObj?.show)
+    || hasDynamicShowRule(extendObj?.formShow);
+  const templateHidden = String(field.fieldType ?? '').toLowerCase() === 'hidden'
+    || booleanValue(field.hidden) === true
+    || booleanValue(field.isHidden) === true;
+  const staticFallbackVisible = templateHidden
+    ? false
+    : (booleanValue(extendObj?.isShow)
+      ?? booleanValue(field.isShow)
+      ?? booleanValue(extendObj?.show)
+      ?? booleanValue(field.show));
+  const templateVisible = templateHidden
+    ? false
+    : (booleanValue(field._showFlag)
+      ?? booleanValue(field.currentShow)
+      ?? booleanValue(extendObj?.isShow)
+      ?? booleanValue(field.isShow)
+      ?? booleanValue(extendObj?.show)
+      ?? booleanValue(field.show));
+  const visible = runtimeState?.visible ?? (runtimeStateAvailable ? templateVisible : staticFallbackVisible);
+  return {
+    visible,
+    explicitVisible: visible !== false && !hasDynamicCondition,
+    isHidden: visible === false,
+    hasDynamicCondition,
+  };
 }
 
 function fieldValue(snapshot: BoeInspectionSnapshot, areaCode: string, fieldCode: string, rowIndex = 0): unknown {
@@ -80,6 +165,25 @@ function actualType(value: unknown): string {
   return typeof value;
 }
 
+function hasConfiguredValue(value: unknown): boolean {
+  if (isEmpty(value)) return false;
+  if (typeof value === 'string') return value.trim() !== '';
+  if (Array.isArray(value)) return value.length > 0;
+  const record = asRecord(value);
+  if (record) {
+    if (record.__kind === 'undefined') return false;
+    return Object.keys(record).length > 0;
+  }
+  return true;
+}
+
+function hasNonEmptyStructuredConfig(value: unknown): boolean {
+  if (!hasConfiguredValue(value)) return false;
+  const parsed = parseMaybeJson(value);
+  if (parsed.error) return true;
+  return hasConfiguredValue(parsed.value);
+}
+
 function transEntries(value: unknown): Array<{ from?: string; to?: string }> | undefined {
   const parsed = parseMaybeJson(value);
   if (parsed.error) return undefined;
@@ -91,6 +195,37 @@ function transEntries(value: unknown): Array<{ from?: string; to?: string }> | u
     from,
     ...(typeof to === 'string' ? { to } : {}),
   }));
+}
+
+interface TransTargetWriter {
+  sourceAreaCode: string;
+  sourceFieldCode: string;
+  sourceFieldName: string;
+  sourcePath: string;
+  evidencePaths: string[];
+}
+
+function normalizeTransTarget(to: unknown, areaCode: string): string | undefined {
+  const target = typeof to === 'string' ? to.trim() : '';
+  if (!target) return undefined;
+  return target.includes('.') ? target : areaCode ? `${areaCode}.${target}` : undefined;
+}
+
+function collectFieldTransSources(field: Record<string, unknown>, path: string) {
+  const dataSource = asRecord(parseMaybeJson(field.dataSource).value);
+  const extendConfig = asRecord(parseMaybeJson(field.extendConfig).value);
+  const hasExtendedTabs = Array.isArray(extendConfig?.tabs);
+  const tabs = hasExtendedTabs ? extendConfig?.tabs : parseMaybeJson(field.tabs).value;
+  const tabsPath = hasExtendedTabs ? `${path}.extendConfig.tabs` : `${path}.tabs`;
+  return [
+    { value: field.trans, evidencePath: `${path}.trans` },
+    { value: dataSource?.trans, evidencePath: `${path}.dataSource.trans` },
+    { value: extendConfig?.trans, evidencePath: `${path}.extendConfig.trans` },
+    ...(Array.isArray(tabs) ? tabs.map((tab: unknown, index: number) => ({
+      value: asRecord(tab)?.trans,
+      evidencePath: `${tabsPath}.${index}.trans`,
+    })) : []),
+  ];
 }
 
 function functionMetadataPaths(value: unknown, path = '', seen = new Set<unknown>()): string[] {
@@ -215,6 +350,8 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
     .map(({ areaCode, fieldCode }) => `${areaCode}.${fieldCode}`));
   const computeGraph = new Map<string, Set<string>>();
   const cascadeGraph = new Map<string, Set<string>>();
+  const fieldPathsByIdentity = new Map<string, string[]>();
+  const writersByTarget = new Map<string, Map<string, TransTargetWriter>>();
 
   const areas = new Map<string, string[]>();
   snapshot.config.template.forEach((value, index) => {
@@ -236,35 +373,88 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
     const group = duplicatesByField.get(key) ?? [];
     group.push(item); duplicatesByField.set(key, group);
   }
-  const firstRowStates = new Map<string, NonNullable<typeof snapshot.config.fieldRuntimeStates>[number]>();
+  const firstRowStates = new Map<string, FieldRuntimeState[]>();
   for (const state of snapshot.config.fieldRuntimeStates ?? []) {
+    if (state.rowIndex !== 0) continue;
     const key = JSON.stringify([state.areaCode, state.fieldCode]);
-    if (state.rowIndex === 0 && !firstRowStates.has(key)) firstRowStates.set(key, state);
+    const list = firstRowStates.get(key) ?? [];
+    list.push(state);
+    firstRowStates.set(key, list);
   }
+  const runtimeStateAvailable = snapshot.meta.compatibility?.fieldRuntime !== 'unavailable';
+  const pageStatus = snapshot.overview?.pageStatus ?? snapshot.meta.boeStatus;
+  const isViewStatus = pageStatus === 'view' || pageStatus === 'print';
 
   for (const item of fields) {
     const { areaCode, fieldCode, field, path } = item;
+    const areaHidden = booleanValue(item.area.currentShow) === false;
     const identity = `${areaCode}.${fieldCode}`;
     if (!fieldCode) {
       results.push(issue('FIELD_CODE_MISSING', 'field-config', 'error', '字段配置缺少 fieldCode', [path]));
       continue;
     }
+    const identityPaths = fieldPathsByIdentity.get(identity) ?? [];
+    identityPaths.push(path);
+    fieldPathsByIdentity.set(identity, identityPaths);
+
+    const addTransWriter = (target: string, evidencePath: string) => {
+      const writers = writersByTarget.get(target) ?? new Map<string, TransTargetWriter>();
+      // 同一逻辑字段的多个页签或同编码控件只计为一个来源。
+      const writer = writers.get(identity) ?? {
+        sourceAreaCode: areaCode,
+        sourceFieldCode: fieldCode,
+        sourceFieldName: String(field.fieldName || field.label || fieldCode),
+        sourcePath: path,
+        evidencePaths: [],
+      };
+      if (!writer.evidencePaths.includes(evidencePath)) writer.evidencePaths.push(evidencePath);
+      writers.set(identity, writer);
+      writersByTarget.set(target, writers);
+    };
+    for (const { value, evidencePath } of collectFieldTransSources(field, path)) {
+      if (asRecord(value)?.__kind) continue;
+      for (const entry of transEntries(value) ?? []) {
+        const target = normalizeTransTarget(entry.to, areaCode);
+        if (target && target !== identity) addTransWriter(target, evidencePath);
+      }
+    }
 
     results.push(...evaluateColorSet(field, path, identity));
 
     const duplicates = duplicatesByField.get(JSON.stringify([item.areaIndex, fieldCode]))!;
+    const areaFieldStates = firstRowStates.get(JSON.stringify([areaCode, fieldCode]));
     if (duplicates.length > 1 && duplicates[0]?.path === path) {
+      const visibilityStates = duplicates.map((duplicate, index) => {
+        const dupRuntime = resolveFieldRuntimeState(
+          areaFieldStates,
+          areaCode,
+          fieldCode,
+          0,
+          duplicate.fieldIndex,
+          index + 1,
+          duplicates.length,
+        );
+        return inspectFieldVisibility(duplicate.field, dupRuntime, runtimeStateAvailable);
+      });
+      const explicitVisibleCount = visibilityStates.filter((state) => state.explicitVisible).length;
+      const duplicateSeverity = explicitVisibleCount < 2 ? 'warning' : 'error';
       results.push(issue(
         'FIELD_DUPLICATE_IN_AREA',
         'field-config',
-        'error',
+        duplicateSeverity,
         `区域 ${areaCode} 中字段 ${fieldCode} 重复`,
         duplicates.map(({ path: duplicatePath }) => `${duplicatePath}.fieldCode`),
+        duplicateSeverity === 'warning'
+          ? {
+              reason: '同区域存在多个同编码字段，其中包含隐藏项或动态显隐条件（常见于一显一隐或条件互斥配置），请确认不会同时生效。',
+            }
+          : {},
       ));
     }
 
     const areaRows = getByPath(snapshot.runtime.rawBillData, areaCode);
-    if (Array.isArray(areaRows) && areaRows.length > 0) {
+    const hasAreaRows = Array.isArray(areaRows) && areaRows.length > 0;
+    if (hasAreaRows) {
       const exists = areaRows.some((row) => asRecord(row) && Object.hasOwn(row, fieldCode));
       if (!exists) {
         results.push(issue(
@@ -327,7 +517,16 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
       }
     }
 
-    const runtimeState = firstRowStates.get(JSON.stringify([areaCode, fieldCode]));
+    const duplicateOrdinal = duplicates.findIndex((duplicate) => duplicate.fieldIndex === item.fieldIndex) + 1;
+    const runtimeState = resolveFieldRuntimeState(
+      areaFieldStates,
+      areaCode,
+      fieldCode,
+      0,
+      item.fieldIndex,
+      duplicateOrdinal > 0 ? duplicateOrdinal : 1,
+      duplicates.length,
+    );
     if (runtimeState?.evaluationError) {
       results.push(issue(
         'FIELD_DYNAMIC_CONFIG_INVALID',
@@ -338,19 +537,15 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
         { reason: runtimeState.evaluationError },
       ));
     }
-    const runtimeStateAvailable = snapshot.meta.compatibility?.fieldRuntime !== 'unavailable';
-    const required = runtimeState?.required
-      ?? (runtimeStateAvailable
-        ? booleanValue(field._requireFlag)
-          ?? booleanValue(field.require)
-          ?? booleanValue(field.required)
-        : undefined);
-    const visible = runtimeState?.visible
-      ?? (runtimeStateAvailable
-        ? booleanValue(field._showFlag)
-          ?? booleanValue(field.currentShow)
-          ?? booleanValue(field.isShow)
-        : undefined);
+    const required = isViewStatus
+      ? false
+      : (runtimeState?.required
+        ?? (runtimeStateAvailable
+          ? booleanValue(field._requireFlag)
+            ?? booleanValue(field.require)
+            ?? booleanValue(field.required)
+          : undefined));
+    const { visible, hasDynamicCondition } = inspectFieldVisibility(field, runtimeState, runtimeStateAvailable);
     const editable = runtimeState?.editable
       ?? (runtimeStateAvailable
         ? booleanValue(field._editFlag)
@@ -359,22 +554,30 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
           ?? booleanValue(field.isEdit)
         : undefined);
     const currentValue = runtimeState?.value ?? fieldValue(snapshot, areaCode, fieldCode);
-    if (required === true && visible === false) {
+    if (!isViewStatus && !areaHidden && required === true && visible === false && hasDynamicCondition) {
       results.push(issue(
         'FIELD_REQUIRED_HIDDEN',
         'field-config',
-        'error',
-        `必填字段 ${identity} 当前被隐藏`,
+        'info',
+        `动态显隐字段 ${identity} 当前隐藏，前端提交校验已跳过必填`,
         [path, `runtime.rawBillData.${areaCode}.0.${fieldCode}`],
+        {
+          reason: '按 BOE 前端逻辑（billValid#requiredValidate 与 areaRow#initRules），隐藏字段不参与前端必填校验；仅当动态显隐条件满足、字段变为显示且值仍为空时才会触发必填拦截。',
+          suggestion: '确认该字段动态显示后可由用户填写或由公式/联动自动带出；若无需必填，请取消必填或改用动态必填(requireSet)。',
+        },
       ));
     }
-    if (required === true && editable === false && isEmpty(currentValue) && isEmpty(field.defaultValue)) {
+    // BOE 只对已存在的行校验字段；空区域的运行态可以含占位行状态。
+    if (!isViewStatus && !areaHidden && hasAreaRows && required === true && visible === true && editable === false && isEmpty(currentValue) && isEmpty(field.defaultValue)) {
       results.push(issue(
         'FIELD_REQUIRED_READONLY_EMPTY',
         'field-config',
         'error',
         `必填字段 ${identity} 不可编辑且没有值`,
         [path, `runtime.rawBillData.${areaCode}.0.${fieldCode}`],
+        {
+          reason: '当前字段在界面可见、必填且只读，同时当前行数据为空（非 0）；按 BOE 前端校验逻辑（billValid#requiredValidate），以当前状态提交或审批保存会直接触发必填拦截。',
+        },
       ));
     }
 
@@ -424,9 +627,23 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
 
     const dataSourceType = field.dataSourceType;
     const hasDataSource = !isEmpty(dataSourceType) || !isEmpty(field.service) || !isEmpty(field.requestUrl);
-    const hasLovKey = typeof field.lovKey === 'string' && field.lovKey.trim() !== '';
+    const hasConfiguredDataSource = [
+      field.lovKey,
+      field.config,
+      field.staticConfig,
+      field.requestUrl,
+      field.service,
+      field.dataSource,
+      field.dataSourceId,
+      field.ajax,
+      field.tabs,
+      field.fastCode,
+      field.applyBoeConfig,
+      field.contractConfig,
+      field.mainDataConfig,
+    ].some(hasConfiguredValue) || hasNonEmptyStructuredConfig(field.extendConfig);
     // select 从 options、ajax 或 fastCode 获取选项，不要求提供 LOV 配置。
-    if (field.fieldType !== 'select' && hasDataSource && !hasLovKey && isEmpty(field.config) && isEmpty(field.staticConfig) && isEmpty(field.requestUrl) && isEmpty(field.service)) {
+    if (field.fieldType !== 'select' && hasDataSource && !hasConfiguredDataSource) {
       results.push(issue(
         'FIELD_DATASOURCE_INCOMPLETE',
         'field-config',
@@ -499,13 +716,23 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
     for (const reference of extractReferenceTokens(field.prev, areaCode)) cascadeDependencies.add(reference);
     if (cascadeDependencies.size > 0) cascadeGraph.set(identity, cascadeDependencies);
 
-    if (field.isCascade && isEmpty(field.prevField) && isEmpty(field.prev)) {
+    if (booleanValue(field.isCascade) === true && ![
+      field.prevField,
+      field.prev,
+      field.beforeFieldRelation,
+      field.dataMappingSchemeId,
+      field.relateScheme,
+    ].some(hasConfiguredValue)) {
       results.push(issue('FIELD_RELATION_CONFIG_INVALID', 'field-config', 'warning', `级联字段 ${identity} 缺少上级字段配置`, [path]));
     }
 
     const defaultValue = field.defaultValue ?? field.default;
     const defaultExpectedType = expectedRuntimeType(field.fieldType);
-    if (defaultExpectedType && !isEmpty(defaultValue) && actualType(defaultValue) !== defaultExpectedType) {
+    const validNumericString = defaultExpectedType === 'number'
+      && typeof defaultValue === 'string'
+      && defaultValue.trim() !== ''
+      && Number.isFinite(Number(defaultValue));
+    if (defaultExpectedType && !isEmpty(defaultValue) && !validNumericString && actualType(defaultValue) !== defaultExpectedType) {
       results.push(issue(
         'FIELD_DEFAULT_TYPE_MISMATCH',
         'field-config',
@@ -516,8 +743,43 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
       ));
     }
 
-    if (field.link && isEmpty(field.linkUrl) && isEmpty(asRecord(field.link)?.url)) {
-      results.push(issue('FIELD_LINK_CONFIG_INCOMPLETE', 'field-config', 'warning', `字段 ${identity} 启用了链接但缺少 URL`, [`${path}.link`]));
+    if (String(field.linkType ?? '') === '1') {
+      const parsedRuleConfig = parseMaybeJson(field.linkRuleConfig);
+      const ruleObj = parsedRuleConfig.error ? undefined : asRecord(parsedRuleConfig.value);
+      if (!hasConfiguredValue(ruleObj?.code)) {
+        results.push(issue(
+          'FIELD_LINK_CONFIG_INCOMPLETE',
+          'field-config',
+          'warning',
+          `字段 ${identity} 启用了外链模式（linkType=1）但缺少有效的 linkRuleConfig.code`,
+          [`${path}.linkType`, `${path}.linkRuleConfig`],
+          {
+            reason: '按 BOE 前端逻辑（link.js#handlerLink），linkType 为 "1" 时读取 JSON.parse(field.linkRuleConfig).code 作为跳转链接；缺少或损坏会导致点击链接无法跳转。',
+          },
+        ));
+      }
+    } else {
+      const linkRecord = asRecord(field.link);
+      const linkEnabled = booleanValue(field.link) === true || linkRecord !== undefined;
+      const hasLinkTarget = [
+        field.linkUrl,
+        linkRecord?.url,
+        linkRecord?.href,
+        field.linkType,
+        field.linkParams,
+      ].some(hasConfiguredValue);
+      if (linkEnabled && !hasLinkTarget) {
+        results.push(issue(
+          'FIELD_LINK_CONFIG_INCOMPLETE',
+          'field-config',
+          'warning',
+          `字段 ${identity} 启用了链接但缺少 URL`,
+          [`${path}.link`],
+          {
+            reason: '按 BOE 前端逻辑（link.js#handlerLink），field.link 应为 URL 模板字符串（执行 url.replace）；非字符串布尔值无法生成有效跳转地址。',
+          },
+        ));
+      }
     }
     if (booleanValue(field.import) === true && (visible === false || editable === false)) {
       results.push(issue('FIELD_IMPORT_CONFIG_CONFLICT', 'field-config', 'warning', `字段 ${identity} 可导入但当前隐藏或不可编辑`, [`${path}.import`]));
@@ -538,13 +800,41 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
     }
   }
 
+  for (const [target, writersBySource] of writersByTarget) {
+    if (writersBySource.size < 2) continue;
+    const writers = [...writersBySource.values()];
+    const sources = writers.map((writer) => ({
+      areaCode: writer.sourceAreaCode,
+      fieldCode: writer.sourceFieldCode,
+      fieldName: writer.sourceFieldName,
+      path: writer.sourcePath,
+      evidencePaths: writer.evidencePaths,
+    }));
+    const sourceLabels = sources.map(({ areaCode, fieldCode }) => `${areaCode}.${fieldCode}`);
+    results.push(issue(
+      'FIELD_TRANS_MULTI_SOURCE_CONFLICT', 'field-config', 'warning',
+      `目标字段 ${target} 被 ${sources.length} 个字段的数据源 trans 写入（${sourceLabels.join('、')}）`,
+      [...new Set([...(fieldPathsByIdentity.get(target) ?? []), ...sources.flatMap(({ evidencePaths }) => evidencePaths)])],
+      {
+        actual: { target, sources },
+        reason: '当前单据内多个字段的数据源 trans 可写入同一目标字段；若多个写入源先后触发，后写入的值可能覆盖先写入的值。',
+        suggestion: '核对各来源字段的数据源转换(trans)，确认覆盖顺序是否符合预期；如非预期，请移除多余目标映射。',
+      },
+    ));
+  }
+
+  const cycleEvidencePaths = (cycle: string[]) => {
+    const paths = [...new Set(cycle.flatMap((node) => fieldPathsByIdentity.get(node) ?? []))];
+    return paths.length > 0 ? paths : ['config.template'];
+  };
+
   const computeCycle = hasCycle(computeGraph);
   if (computeCycle) {
-    results.push(issue('FIELD_COMPUTE_CYCLE', 'field-config', 'error', `计算字段存在循环依赖：${computeCycle.join(' → ')}`, ['config.template']));
+    results.push(issue('FIELD_COMPUTE_CYCLE', 'field-config', 'error', `计算字段存在循环依赖：${computeCycle.join(' → ')}`, cycleEvidencePaths(computeCycle)));
   }
   const cascadeCycle = hasCycle(cascadeGraph);
   if (cascadeCycle) {
-    results.push(issue('FIELD_CASCADE_CYCLE', 'field-config', 'error', `级联字段存在循环依赖：${cascadeCycle.join(' → ')}`, ['config.template']));
+    results.push(issue('FIELD_CASCADE_CYCLE', 'field-config', 'error', `级联字段存在循环依赖：${cascadeCycle.join(' → ')}`, cycleEvidencePaths(cascadeCycle)));
   }
 
   return addPassedResults(results);

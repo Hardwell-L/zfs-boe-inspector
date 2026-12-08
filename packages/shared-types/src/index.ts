@@ -42,6 +42,7 @@ export interface FieldRuntimeState {
   areaCode: string;
   fieldCode: string;
   rowIndex: number;
+  fieldIndex?: number;
   value?: JsonValue;
   visible?: boolean;
   editable?: boolean;
@@ -104,6 +105,65 @@ export interface ApplyBoeEvidenceSnapshot {
   flowStatus?: JsonValue;
 }
 
+export interface BillWorkflowOverview {
+  templateName?: string;
+  currentNodeName?: string;
+  currentNodeIndex?: number;
+  totalNodes?: number;
+  currentAssignees?: string[];
+  isFsscNode?: boolean;
+  /** 有明确结束节点且未观察到活动节点；不等同审批通过。 */
+  ended?: boolean;
+}
+
+export interface BillSummaryAmount {
+  code: string;
+  label: string;
+  value: JsonValue;
+}
+
+export interface BillContextOverview {
+  employeeName?: string;
+  deptName?: string;
+  leName?: string;
+  leCode?: string;
+  operationTypeName?: string;
+  currency?: string;
+  summaryAmounts?: BillSummaryAmount[];
+}
+
+export interface BillHealthOverview {
+  /** 宿主的提交提示颜色，不代表操作权限或后端校验结论。 */
+  submitStatus?: 'success' | 'warning' | 'danger';
+  complianceFieldCount?: number;
+  riskFieldCount?: number;
+  buttons?: string[];
+}
+
+export interface BillCountsOverview {
+  areaCount?: number;
+  invoiceCount?: number;
+  attachmentCount?: number;
+}
+
+export interface BillOverviewSnapshot {
+  boeNo?: string;
+  boeId?: string;
+  boeTypeName?: string;
+  boeTemplateCode?: string;
+  boeDate?: string;
+  businessStatus?: string;
+  businessStatusName?: string;
+  pageStatus?: string;
+  editable?: boolean;
+  shareNode?: boolean;
+  routePath?: string;
+  workflow?: BillWorkflowOverview;
+  context?: BillContextOverview;
+  health?: BillHealthOverview;
+  counts?: BillCountsOverview;
+}
+
 export interface BoeInspectionSnapshot {
   schemaVersion: typeof SNAPSHOT_SCHEMA_VERSION;
   instanceId: string;
@@ -122,6 +182,7 @@ export interface BoeInspectionSnapshot {
     /** 宿主 warning 注册表的可用规则名；缺省表示未采集，空数组表示已采集但无规则。 */
     warningRuleNames?: string[];
   };
+  overview?: BillOverviewSnapshot;
   travel?: TravelInspectionData;
   applyBoe?: ApplyBoeEvidenceSnapshot;
   warnings?: string[];

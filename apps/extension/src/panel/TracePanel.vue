@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import DismissibleNotice from './DismissibleNotice.vue';
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { Play, Square, Trash2 } from 'lucide-vue-next';
 import type { InspectionSelection, TraceSession } from '@zfs-boe-inspector/shared-types';
 import { pageBridge } from './bridge';
 import { formatLocalDateTime } from './time';
@@ -144,8 +145,12 @@ onBeforeUnmount(() => { disposed = true; generation += 1; cache.clear(); if (tim
 
 <template>
   <section class="section trace-panel">
-    <h2>过程记录</h2>
-    <p>开始记录后，在页面手动复现问题，再停止记录并分析。只观察已接入的方法和页面异常。</p>
+    <h2 class="boe-section-title">
+      过程记录
+    </h2>
+    <p class="muted">
+      开始记录后，在页面手动复现问题，再停止记录并分析。只观察已接入的方法和页面异常。
+    </p>
     <DismissibleNotice v-if="!supported" :notice-key="unsupportedMessage" class="warnings">
       {{ unsupportedMessage }}
     </DismissibleNotice>
@@ -153,14 +158,32 @@ onBeforeUnmount(() => { disposed = true; generation += 1; cache.clear(); if (tim
       当前 Adapter 未声明触发值采集能力。若记录只包含字段名称，请更新业务侧 Adapter、重启业务服务并刷新页面后重新录制；仅更新扩展不会升级页面中的 Adapter。
     </DismissibleNotice>
     <div class="tool-actions">
-      <button :disabled="!supported || busy || session?.active" @click="action('start')">
-        开始新记录
+      <button
+        type="button"
+        class="boe-btn boe-btn-primary"
+        :disabled="!supported || busy || session?.active"
+        @click="action('start')"
+      >
+        <Play :size="13" :stroke-width="1.75" />
+        <span>开始新记录</span>
       </button>
-      <button :disabled="busy || !session?.active" @click="action('stop')">
-        停止记录
+      <button
+        type="button"
+        class="boe-btn boe-btn-danger"
+        :disabled="busy || !session?.active"
+        @click="action('stop')"
+      >
+        <Square :size="13" :stroke-width="1.75" />
+        <span>停止记录</span>
       </button>
-      <button :disabled="busy || !session" @click="action('clear')">
-        清空
+      <button
+        type="button"
+        class="boe-btn boe-btn-secondary"
+        :disabled="busy || !session"
+        @click="action('clear')"
+      >
+        <Trash2 :size="13" :stroke-width="1.75" />
+        <span>清空</span>
       </button>
       <input v-model="filterInput" placeholder="筛选字段、值、区域、过程或报错">
     </div>

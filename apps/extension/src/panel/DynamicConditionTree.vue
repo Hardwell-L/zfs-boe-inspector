@@ -53,16 +53,16 @@ const comparisonValue = computed(() => {
 <style scoped>
 .dynamic-condition-tree { min-width: 0; }
 .condition-relation { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.condition-relation > span { padding: 3px 8px; border-radius: 5px; background: #eceaff; color: #4c3edb; font-weight: 600; }
-.condition-relation small { color: #858da0; font-weight: 400; }
-ol { margin: 0; padding: 0; list-style: none; border: 1px solid #e7e8ee; border-radius: 6px; overflow: hidden; }
+.condition-relation > span { padding: 3px 8px; border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--accent-subtle); color: var(--text-primary); font-weight: 600; }
+.condition-relation small { color: var(--text-muted); font-weight: 400; }
+ol { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); overflow: hidden; }
 li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px; padding: 9px 10px; }
-li + li { border-top: 1px solid #e7e8ee; }
-li:nth-child(even) { background: #fafbfc; }
-.condition-index { padding-top: 2px; color: #858da0; font-size: 12px; }
+li + li { border-top: 1px solid var(--border-subtle); }
+li:nth-child(even) { background: var(--bg-canvas); }
+.condition-index { padding-top: 2px; color: var(--text-muted); font-size: 12px; font-family: var(--font-mono); }
 .condition-leaf { display: grid; grid-template-columns: minmax(0, 1.4fr) 64px minmax(0, 1fr); gap: 10px; align-items: center; line-height: 1.6; }
-.condition-field { min-width: 0; color: #1d2433; }
-.condition-field small { display: block; color: #858da0; font-size: 11px; }
-strong { font-weight: 400; color: #667086; text-align: center; font-size: 12px; }
-.condition-value { min-width: 0; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.condition-field { min-width: 0; color: var(--text-primary); }
+.condition-field small { display: block; color: var(--text-muted); font-size: 11px; font-family: var(--font-mono); }
+strong { font-weight: 400; color: var(--text-secondary); text-align: center; font-size: 12px; }
+.condition-value { min-width: 0; white-space: pre-wrap; font-family: var(--font-mono); font-size: 12px; }
 </style>

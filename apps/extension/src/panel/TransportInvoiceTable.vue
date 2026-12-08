@@ -108,23 +108,23 @@ function submitValidation(row: TravelViewModel['transportInvoices'][number]): st
 .invoice-seat-table th, .trip-date { white-space: nowrap; }
 .invoice-seat-table td { overflow-wrap: anywhere; }
 .result-label { display: inline; font: inherit; }
-.result-error { color: #b63232; }
+.result-error { color: var(--status-error-fg); }
 .result-neutral { color: inherit; }
-.detail-toggle { display: block; padding: 5px 0 0; border: 0; background: transparent; color: #315ac7; font: inherit; }
-.candidate-control { color: #667086; margin-top: 6px; font: inherit; }
-.expanded > td, .detail-row > td { background: #f8faff; }
+.detail-toggle { display: block; padding: 5px 0 0; border: 0; background: transparent; color: var(--text-primary); text-decoration: underline; font: inherit; }
+.candidate-control { color: var(--text-muted); margin-top: 6px; font: inherit; }
+.expanded > td, .detail-row > td { background: var(--bg-canvas); }
 .detail-row > td { padding: 0 12px 12px; }
-.seat-comparison { padding: 16px; background: #fff; border: 1px solid #dfe6f3; border-radius: 8px; }
+.seat-comparison { padding: 14px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
 .comparison-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
-.comparison-heading span, .comparison-label { color: #667086; font-size: 12px; }
-.result-description { color: #b63232; margin: 10px 0 14px; }
+.comparison-heading span, .comparison-label { color: var(--text-muted); font-size: 12px; }
+.result-description { color: var(--status-error-fg); margin: 10px 0 14px; }
 .comparison-grid { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 3fr); gap: 24px; margin-top: 14px; }
 .comparison-label { margin-bottom: 8px; }
-.actual-seat { padding-right: 20px; border-right: 1px solid #eceef3; }
+.actual-seat { padding-right: 20px; border-right: 1px solid var(--border-subtle); }
 .standard-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
-.standard-option { padding: 12px; background: #f7f8fb; border-radius: 6px; }
-.candidate-heading { font-size: 12px; color: #667086; margin-bottom: 8px; }
-.evidence { margin-top: 14px; border-top: 1px solid #eceef3; padding-top: 12px; color: #667086; font-size: 12px; }
+.standard-option { padding: 12px; background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
+.candidate-heading { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
+.evidence { margin-top: 14px; border-top: 1px solid var(--border-subtle); padding-top: 12px; color: var(--text-muted); font-size: 12px; }
 .evidence summary { cursor: pointer; }
 .evidence p { white-space: normal; overflow-wrap: anywhere; line-height: 1.7; }
 </style>

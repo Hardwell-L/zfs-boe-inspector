@@ -60,7 +60,7 @@ const sections = computed(() => Object.entries(record(props.value)).map(([key, r
 </template>
 
 <style scoped>
-.range-section + .range-section { margin-top: 16px; padding-top: 12px; border-top: 1px solid #e7e8ee; }
+.range-section + .range-section { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
 h4 { margin: 0 0 10px; font-size: 13px; }
 .range-group + .range-group { margin-top: 12px; }
 .range-group > p { margin-bottom: 8px; }

@@ -56,11 +56,11 @@ const raw = computed(() => calculationRaw(props.value));
 
 <style scoped>
 .calculation-rules-view { min-width: 0; }
-.calculation-card { margin-bottom: 12px; padding: 12px; border: 1px solid #e1e3ea; border-radius: 8px; }
+.calculation-card { margin-bottom: 12px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface); }
 .calculation-card h4 { margin: 0 0 12px; }
-.calculation-label { margin: 10px 0 6px; color: #667086; }
+.calculation-label { margin: 10px 0 6px; color: var(--text-muted); }
 .calculation-condition, .calculation-expression { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; }
-.calculation-expression { padding: 10px; border-radius: 6px; background: #f5f6f9; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.calculation-field { padding: 2px 4px; border-radius: 4px; background: #eceaff; color: #4c3edb; box-decoration-break: clone; }
-summary { cursor: pointer; color: #667086; }
+.calculation-expression { padding: 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-canvas); font-family: var(--font-mono); }
+.calculation-field { padding: 2px 4px; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--accent-subtle); color: var(--text-primary); box-decoration-break: clone; }
+summary { cursor: pointer; color: var(--text-muted); }
 </style>

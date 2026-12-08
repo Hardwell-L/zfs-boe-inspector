@@ -28,8 +28,9 @@ export function fieldAreas(snapshot?: BoeInspectionSnapshot) {
 export function indexedFieldDetail(snapshot: BoeInspectionSnapshot, selection: FieldSelection): FieldDetail | undefined {
   const area = snapshot.config.template.find((value) => record(value).areaCode === selection.areaCode);
   const fields = record(area).areaFields;
-  if (!Array.isArray(fields) || selection.fieldIndex === undefined || !Number.isInteger(selection.fieldIndex)) return;
-  const field = fields[selection.fieldIndex];
+  if (!Array.isArray(fields) || typeof selection.fieldIndex !== 'number' || !Number.isInteger(selection.fieldIndex)) return;
+  const targetFieldIndex = selection.fieldIndex;
+  const field = fields[targetFieldIndex];
   const config = record(field);
   if (!field || (String(config.fieldCode ?? '') !== selection.fieldCode && config.labelCode !== selection.fieldCode)) return;
   const groups: FieldDetail['groups'] = [];
@@ -44,7 +45,28 @@ export function indexedFieldDetail(snapshot: BoeInspectionSnapshot, selection: F
   const fieldCode = String(config.fieldCode ?? selection.fieldCode);
   const rows = record(snapshot.runtime.rawBillData)[selection.areaCode];
   const value = record(Array.isArray(rows) ? rows[selection.rowIndex] : undefined)[fieldCode];
-  const runtimeState = snapshot.config.fieldRuntimeStates?.find((state) => state.areaCode === selection.areaCode && state.fieldCode === fieldCode && state.rowIndex === selection.rowIndex);
+  const matchingStates = snapshot.config.fieldRuntimeStates?.filter((state) => (
+    state.areaCode === selection.areaCode
+      && state.fieldCode === fieldCode
+      && state.rowIndex === selection.rowIndex
+  )) ?? [];
+  let runtimeState = matchingStates.some((state) => state.fieldIndex !== undefined)
+    ? matchingStates.find((state) => state.fieldIndex === targetFieldIndex)
+    : undefined;
+  if (!runtimeState && !matchingStates.some((state) => state.fieldIndex !== undefined)) {
+    const duplicateIndices = fields.reduce<number[]>((indices, item, idx) => {
+      if (String(record(item).fieldCode ?? '') === fieldCode) indices.push(idx);
+      return indices;
+    }, []);
+    if (duplicateIndices.length > 1) {
+      const ordinalIndex = duplicateIndices.indexOf(targetFieldIndex);
+      if (ordinalIndex >= 0 && matchingStates.length === duplicateIndices.length) {
+        runtimeState = matchingStates[ordinalIndex];
+      }
+    } else {
+      runtimeState = matchingStates[0];
+    }
+  }
   return { selection: { ...selection, fieldCode }, field, area: area!, groups,
     ...(value === undefined ? {} : { value }), ...(runtimeState ? { runtimeState } : {}) };
 }

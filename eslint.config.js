@@ -4,7 +4,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/coverage/**', '**/node_modules/**'],
+    ignores: ['**/dist/**', '**/coverage/**', '**/node_modules/**', 'release/**'],
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
@@ -37,6 +37,41 @@ export default tseslint.config(
     files: ['**/*.vue'],
     rules: {
       'no-useless-assignment': 'off',
+    },
+  },
+  {
+    files: ['packages/shared-types/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          '@zfs-boe-inspector/core',
+          '@zfs-boe-inspector/rule-base',
+          '@zfs-boe-inspector/adapter-vue3',
+          '@zfs-boe-inspector/adapter-vue3/*',
+          '**/apps/extension/**',
+        ],
+      }],
+    },
+  },
+  {
+    files: ['packages/core/src/**/*.ts', 'packages/rule-base/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          '@zfs-boe-inspector/adapter-vue3',
+          '@zfs-boe-inspector/adapter-vue3/*',
+          '**/apps/extension/**',
+        ],
+      }],
+    },
+  },
+  {
+    files: ['packages/adapter-vue3/src/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: ['**/apps/extension/**'],
+      }],
     },
   },
   {
