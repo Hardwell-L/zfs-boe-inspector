@@ -2,21 +2,39 @@
 import DismissibleNotice from './DismissibleNotice.vue';
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { Play, Square, Trash2 } from 'lucide-vue-next';
-import type { InspectionSelection, TraceSession } from '@zfs-boe-inspector/shared-types';
+import { collectTemplateStaticEndpoints, httpFailureCategory, MAX_NETWORK_EVENTS, MAX_NETWORK_RESPONSE_CHARS, normalizeSameOriginStaticPath, summarizeJsonResponse } from '@zfs-boe-inspector/core';
+import type { InspectionSelection, ObservedNetworkRequest, TraceSession } from '@zfs-boe-inspector/shared-types';
 import { pageBridge } from './bridge';
 import { formatLocalDateTime } from './time';
 import { TraceViewCache, mergeTraceUpdate, traceCursor, traceGroups, traceTime } from './traceView';
 import TraceEventCard from './TraceEventCard.vue';
 
-const props = defineProps<{ active: boolean; instanceId: string; supported: boolean; pageId: string; incremental: boolean; valuesSupported: boolean; legacyTraceUnavailable?: boolean }>();
+const props = defineProps<{ active: boolean; instanceId: string; supported: boolean; pageId: string; incremental: boolean; valuesSupported: boolean; networkSupported: boolean; singleInstance: boolean; legacyTraceUnavailable?: boolean }>();
 const unsupportedMessage = computed(() => props.legacyTraceUnavailable
   ? '当前项目处于低版本兼容模式，默认不支持过程记录。'
   : '当前 Adapter 不支持过程记录，请升级 Adapter。');
 const emit = defineEmits<{
-  update: [session: TraceSession | undefined];
+  update: [session: TraceSession | undefined, pageId: string];
   analyze: [eventId: string, selection?: InspectionSelection];
 }>();
 const session = shallowRef<TraceSession>();
+const observeNetwork = ref(false);
+const devtoolEvents = shallowRef<ObservedNetworkRequest[]>([]);
+const devtoolOmitted = ref(0);
+const devtoolSessionId = ref('');
+const devtoolNetwork = chrome.devtools?.network?.onRequestFinished;
+let networkListener: ((request: chrome.devtools.network.Request) => void) | undefined;
+let networkGeneration = 0;
+const canObserveNetwork = computed(() => props.singleInstance && (Boolean(devtoolNetwork) || props.networkSupported));
+const networkEvents = computed(() => devtoolSessionId.value && devtoolSessionId.value === session.value?.id
+  ? devtoolEvents.value : session.value?.networkEvents ?? []);
+const networkOmitted = computed(() => devtoolSessionId.value && devtoolSessionId.value === session.value?.id
+  ? devtoolOmitted.value : session.value?.networkEventsOmitted ?? 0);
+const networkEnabled = computed(() => Boolean(devtoolSessionId.value && devtoolSessionId.value === session.value?.id) || session.value?.networkObserveEnabled);
+const sourceLabels = { 'devtools': 'DevTools', 'adapter-xhr': 'XHR', 'adapter-perf': 'Fetch 元数据' } as const;
+const shapeLabels = { array: '数组', 'paged-list': '分页列表', object: '对象', 'empty-list': '空列表', unknown: '未识别' } as const;
+const failureLabels = { 'http-4xx': 'HTTP 4xx', 'http-5xx': 'HTTP 5xx', 'network-error': '网络错误',
+  'business-failed': '业务失败', 'response-too-large': '体积超限', 'non-json': '非 JSON' } as const;
 const views = shallowRef<ReturnType<TraceViewCache['read']>>([]);
 const cache = new TraceViewCache();
 const conditionPageSize = 50;
@@ -67,6 +85,75 @@ function setConditionPage(paginationKey: string, page: number) {
   conditionPages.value = { ...conditionPages.value, [paginationKey]: Math.max(1, page) };
 }
 
+function publish() {
+  const trace = session.value;
+  emit('update', trace && devtoolSessionId.value === trace.id
+    ? { ...trace, networkObserveEnabled: true, networkEvents: devtoolEvents.value, networkEventsOmitted: devtoolOmitted.value } : trace, props.pageId);
+}
+
+function stopDevtoolNetwork(clear = false) {
+  networkGeneration += 1;
+  if (networkListener) devtoolNetwork?.removeListener(networkListener);
+  networkListener = undefined;
+  if (clear) { devtoolSessionId.value = ''; devtoolEvents.value = []; devtoolOmitted.value = 0; }
+}
+
+function startDevtoolNetwork(trace: TraceSession, pageId: string) {
+  stopDevtoolNetwork(true);
+  if (!devtoolNetwork) return;
+  let base: string;
+  try {
+    const [, , href] = JSON.parse(pageId) as [number, number, string, number];
+    base = new URL(href).origin;
+  } catch { return; }
+  const paths = collectTemplateStaticEndpoints(trace.startSnapshot, base);
+  if (!paths.size) { error.value = '当前单据未配置可观测的同源静态接口'; return; }
+  const run = networkGeneration;
+  let sequence = 0;
+  let pending = 0;
+  const start = Date.parse(trace.startedAt);
+  devtoolSessionId.value = trace.id;
+  const live = () => !disposed && run === networkGeneration && props.singleInstance && props.pageId === pageId && session.value?.id === trace.id;
+  const append = (event: ObservedNetworkRequest) => {
+    if (!live()) return;
+    if (devtoolEvents.value.length >= MAX_NETWORK_EVENTS) devtoolOmitted.value += 1;
+    else devtoolEvents.value = [...devtoolEvents.value, event];
+  };
+  networkListener = (entry) => {
+    if (!live() || !(Date.parse(entry.startedDateTime) >= start)) return;
+    const path = normalizeSameOriginStaticPath(entry.request.url, base);
+    if (!path || !paths.has(path)) return;
+    if (devtoolEvents.value.length + pending >= MAX_NETWORK_EVENTS) { devtoolOmitted.value += 1; return; }
+    const method = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(entry.request.method) ? entry.request.method : '—';
+    const status = entry.response.status;
+    const failureCategory = httpFailureCategory(status);
+    const event: ObservedNetworkRequest = { id: `devtools-net-${++sequence}`, at: new Date().toISOString(), source: 'devtools',
+      method, urlPath: path, status, ok: status >= 200 && status < 300,
+      ...(Number.isFinite(entry.time) && entry.time >= 0 ? { durationMs: Math.round(entry.time) } : {}),
+      ...(failureCategory ? { failureCategory } : {}),
+    };
+    const content = entry.response.content;
+    if (!event.ok || !/\bjson\b/i.test(content.mimeType)) { append(event); return; }
+    // 内容尺寸未知或超限时，不请求正文；保留状态与耗时作为元数据。
+    if (!(content.size >= 0 && content.size <= MAX_NETWORK_RESPONSE_CHARS)) {
+      append({ ...event, ...(content.size > MAX_NETWORK_RESPONSE_CHARS ? { failureCategory: 'response-too-large' as const } : {}) });
+      return;
+    }
+    if (pending >= 24) { append(event); return; }
+    pending += 1;
+    try {
+      entry.getContent((body, encoding) => {
+        pending -= 1;
+        if (!live()) return;
+        const summary = encoding ? { responseShape: 'unknown' as const } : summarizeJsonResponse(body, status);
+        append({ ...event, ...summary, ok: !('failureCategory' in summary && summary.failureCategory) });
+      });
+    } catch { pending -= 1; append(event); }
+  };
+  devtoolNetwork.addListener(networkListener);
+}
+watch([devtoolEvents, devtoolOmitted], publish);
+
 function accept(result: TraceSession | undefined, reset = false) {
   const next = result?.instanceId === props.instanceId ? result : undefined;
   const previous = session.value;
@@ -75,8 +162,10 @@ function accept(result: TraceSession | undefined, reset = false) {
   if (previous?.startSnapshot !== next?.startSnapshot || previous?.endSnapshot !== next?.endSnapshot) {
     snapshots.value = next ? { start: next.startSnapshot, ...(next.endSnapshot ? { end: next.endSnapshot } : {}) } : undefined;
   }
+  if (devtoolSessionId.value && devtoolSessionId.value !== next?.id) stopDevtoolNetwork(true);
+  else if (!next?.active && networkListener) stopDevtoolNetwork();
   session.value = next;
-  emit('update', next);
+  publish();
 }
 
 async function read() {
@@ -108,9 +197,15 @@ async function action(kind: 'start' | 'stop' | 'clear') {
   error.value = '';
   try {
     if (kind === 'start') {
-      const result = await pageBridge.startTrace(props.instanceId, pageId);
-      if (!disposed && run === generation) accept(result, true);
+      stopDevtoolNetwork(true);
+      const selected = observeNetwork.value && canObserveNetwork.value;
+      const result = await pageBridge.startTrace(props.instanceId, pageId, selected && !devtoolNetwork ? { observeNetwork: true } : undefined);
+      if (!disposed && run === generation && pageId === props.pageId) {
+        accept(result, true);
+        if (selected && devtoolNetwork && result.active && result.instanceId === props.instanceId) startDevtoolNetwork(result, pageId);
+      }
     } else if (kind === 'stop') {
+      stopDevtoolNetwork();
       const result = await pageBridge.stopTrace(pageId, props.incremental);
       if (!disposed && run === generation) {
         if (props.incremental) {
@@ -119,6 +214,7 @@ async function action(kind: 'start' | 'stop' | 'clear') {
         } else accept(result);
       }
     } else {
+      stopDevtoolNetwork(true);
       await pageBridge.clearTrace(pageId);
       if (!disposed && run === generation) accept(undefined);
     }
@@ -135,12 +231,19 @@ function syncPolling() {
 }
 watch(() => [props.instanceId, props.supported, props.pageId], () => {
   generation += 1;
+  stopDevtoolNetwork(true);
+  observeNetwork.value = false;
   accept(undefined);
   syncPolling();
 }, { immediate: true });
 // 隐藏时停止拉取，保留会话和游标，重新打开只取增量。
-watch(() => props.active, () => { generation += 1; syncPolling(); });
-onBeforeUnmount(() => { disposed = true; generation += 1; cache.clear(); if (timer) clearInterval(timer); if (filterTimer) window.clearTimeout(filterTimer); });
+watch(() => props.active, syncPolling);
+onBeforeUnmount(() => {
+  if (session.value?.active && session.value.networkObserveEnabled && props.pageId) void pageBridge.stopTrace(props.pageId, true).catch(() => {});
+  disposed = true; generation += 1; stopDevtoolNetwork(); cache.clear();
+  if (timer) clearInterval(timer);
+  if (filterTimer) window.clearTimeout(filterTimer);
+});
 </script>
 
 <template>
@@ -157,6 +260,16 @@ onBeforeUnmount(() => { disposed = true; generation += 1; cache.clear(); if (tim
     <DismissibleNotice v-if="supported && !valuesSupported" class="warnings">
       当前 Adapter 未声明触发值采集能力。若记录只包含字段名称，请更新业务侧 Adapter、重启业务服务并刷新页面后重新录制；仅更新扩展不会升级页面中的 Adapter。
     </DismissibleNotice>
+    <label class="tool-actions">
+      <input v-model="observeNetwork" type="checkbox" :disabled="!supported || !canObserveNetwork || busy || Boolean(session?.active)">
+      录制接口结构摘要（默认关闭，仅匹配当前单据配置的同源静态接口）
+    </label>
+    <p class="muted">
+      不保存接口正文、查询参数或原始报错。{{ devtoolNetwork ? 'DevTools 可获取符合预算的 JSON 键名。' : 'Side Panel 中 Fetch 仅提供浏览器性能元数据；XHR 可获取符合条件的 JSON 键名。' }}
+    </p>
+    <p v-if="supported && !canObserveNetwork" class="muted">
+      {{ !singleInstance ? '当前页面未能确认唯一单据实例，不启用接口摘要。' : '请从 DevTools 打开或升级 Adapter 后录制接口摘要。' }}
+    </p>
     <div class="tool-actions">
       <button
         type="button"
@@ -233,6 +346,35 @@ onBeforeUnmount(() => { disposed = true; generation += 1; cache.clear(); if (tim
             </button>
           </div>
         </details>
+      </details>
+      <details v-if="networkEnabled" class="diagnostic-area">
+        <summary>接口结构摘要（{{ networkEvents.length }}）</summary>
+        <p v-if="networkOmitted" class="warnings">
+          还有 {{ networkOmitted }} 条摘要因达到采集上限而省略；不使用不完整记录核验规则。
+        </p>
+        <p v-if="!networkEvents.length" class="muted">
+          尚未记录到匹配的接口。
+        </p>
+        <ul v-else class="boe-lineage-list">
+          <li v-for="entry in networkEvents" :key="entry.id" class="boe-lineage-item">
+            <strong>{{ entry.method }} <code>{{ entry.urlPath }}</code></strong>
+            <p class="muted">
+              {{ sourceLabels[entry.source] }} · HTTP {{ entry.status ?? '未采集' }} · {{ entry.durationMs === undefined ? '耗时未知' : `${entry.durationMs} ms` }}
+              · {{ entry.responseShape ? shapeLabels[entry.responseShape] : '仅元数据' }}<template v-if="entry.failureCategory">
+                · {{ failureLabels[entry.failureCategory] }}
+              </template>
+            </p>
+            <p v-if="entry.responseRowKeys?.length">
+              响应行字段：<code>{{ entry.responseRowKeys.join('、') }}</code>
+            </p>
+            <p v-if="entry.responseTopKeys?.length" class="muted">
+              顶层键名：<code>{{ entry.responseTopKeys.join('、') }}</code>
+            </p>
+            <p v-if="entry.keysTruncated" class="muted">
+              键名证据不完整或行结构不一致，仅供查看。
+            </p>
+          </li>
+        </ul>
       </details>
       <details @toggle="snapshotsOpen = ($event.target as HTMLDetailsElement).open">
         <summary>记录前后快照 · 原始数据</summary><pre v-if="snapshotsOpen">{{ snapshotJson }}</pre>

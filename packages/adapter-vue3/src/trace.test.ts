@@ -140,3 +140,53 @@ describe('增量记录与缺失原因', () => {
     expect(recorder.get()?.events.length).toBe(300);
   });
 });
+
+describe('仅在录制期间观察匹配的接口摘要', () => {
+  class Xhr extends EventTarget {
+    status = 200;
+    responseType = '';
+    responseText = '[{"cityId":"SENSITIVE_VALUE"}]';
+    responseURL = '';
+    requestBody: unknown;
+    open(_method: string, url: string) { this.responseURL = new URL(url, 'https://demo.test').href; }
+    send(body: unknown) { this.requestBody = body; }
+    getResponseHeader(key: string) { return key === 'content-type' ? 'application/json' : null; }
+    finish() { this.dispatchEvent(new Event('loadend')); }
+  }
+
+  const networkSnapshot: BoeInspectionSnapshot = { ...snapshot, config: { template: [
+    { areaCode: 'header', areaFields: [{ fieldCode: 'city', requestUrl: '/api/city' }] },
+  ] } };
+
+  it('关闭时不触碰 XHR 或 fetch；开启后仅观察白名单 XHR 并完整恢复', () => {
+    const nativeOpen = Xhr.prototype.open;
+    const nativeSend = Xhr.prototype.send;
+    const fetch = vi.fn();
+    vi.stubGlobal('window', Object.assign(window, { XMLHttpRequest: Xhr, fetch, location: { href: 'https://demo.test/boe' } }));
+    const trace = new TraceRecorder(() => networkSnapshot);
+    const initial = trace.start('bill', []);
+    expect(Xhr.prototype.open).toBe(nativeOpen);
+    expect(Xhr.prototype.send).toBe(nativeSend);
+    expect(window.fetch).toBe(fetch);
+    expect(initial.networkEvents).toBeUndefined();
+    const recording = trace.start('bill', [], { observeNetwork: true });
+    expect(Xhr.prototype.open).not.toBe(nativeOpen);
+    expect(window.fetch).toBe(fetch);
+    const wrong = new Xhr(); wrong.open('GET', '/other/api/city'); wrong.send(null); wrong.finish();
+    const otherOrigin = new Xhr(); otherOrigin.open('GET', 'https://outside.test/api/city'); otherOrigin.send(null); otherOrigin.finish();
+    const redirected = new Xhr(); redirected.open('GET', '/api/city'); redirected.send(null);
+    redirected.responseURL = 'https://outside.test/api/city'; redirected.finish();
+    const matched = new Xhr(); const payload = { original: true };
+    matched.open('POST', '/api/city/?token=secret'); matched.send(payload); matched.finish();
+    expect(matched.requestBody).toBe(payload);
+    expect(recording.networkEvents).toMatchObject([{ source: 'adapter-xhr', urlPath: '/api/city', method: 'POST', responseRowKeys: ['cityId'], status: 200 }]);
+    expect(JSON.stringify(recording.networkEvents)).not.toMatch(/SENSITIVE_VALUE|token=|outside/);
+    expect(trace.getUpdate({ sessionId: recording.id, offset: 0, networkOffset: 1 })).toMatchObject({ networkOffset: 1, networkEvents: [] });
+    const pending = new Xhr(); pending.open('GET', '/api/city'); pending.send(null);
+    trace.stop(); pending.finish();
+    expect(recording.networkEvents).toHaveLength(1);
+    expect(Xhr.prototype.open).toBe(nativeOpen);
+    expect(Xhr.prototype.send).toBe(nativeSend);
+    expect(window.fetch).toBe(fetch);
+  });
+});

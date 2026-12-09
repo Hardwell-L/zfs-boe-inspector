@@ -140,7 +140,30 @@ describe('BillTemplate Collector', () => {
       adapterVersion: '0.1.0',
     }, [collector]);
     expect(field).not.toHaveProperty('_showFlag');
-    expect(snapshot.config.fieldRuntimeStates?.[0]).toMatchObject({ visible: false, editable: true, required: true, value: 10 });
+    expect(snapshot.config.fieldRuntimeStates?.[0]).toMatchObject({ visible: false, editable: true, required: true });
+    expect(snapshot.config.fieldRuntimeStates?.[0]).not.toHaveProperty('value');
+    expect(getFieldDetail(snapshot, { areaCode: 'boeHeader', fieldCode: 'amount', rowIndex: 0 })?.value).toBe(10);
+  });
+
+  it('限制每个区域采集的运行态行数，并保留原始行值', () => {
+    const component = {
+      template: [{ areaCode: 'detail', areaFields: [{ fieldCode: 'amount' }] }],
+      data: { detail: Array.from({ length: 52 }, (_, amount) => ({ amount })) },
+    };
+    const collect = (maxRuntimeStateRows?: number) => createBillTemplateCollector(component, {
+      getDynamicConfig: () => true,
+      ...(maxRuntimeStateRows === undefined ? {} : { maxRuntimeStateRows }),
+      compatibility: { collection: { status: 'partial', reasons: ['existing'] } },
+    });
+    const small = collect(2);
+    const snapshot = mergeContributions('bill', { projectCode: 'demo', environment: 'test', adapterVersion: 'test' }, [small]);
+    expect(snapshot.config.fieldRuntimeStates?.map(({ rowIndex }) => rowIndex)).toEqual([0, 1]);
+    expect(snapshot.warnings).toContain('区域 detail 共 52 行，仅采集前 2 行字段运行态');
+    expect(snapshot.meta.compatibility?.collection).toEqual({ status: 'partial', reasons: ['existing', 'runtime-states-row-limit'] });
+    expect(getFieldDetail(snapshot, { areaCode: 'detail', fieldCode: 'amount', rowIndex: 2 })).toMatchObject({ value: 2 });
+    expect(getFieldDetail(snapshot, { areaCode: 'detail', fieldCode: 'amount', rowIndex: 2 })?.runtimeState).toBeUndefined();
+    expect(collect().collect().config?.fieldRuntimeStates).toHaveLength(50);
+    expect(collect(0).collect().config?.fieldRuntimeStates).toHaveLength(50);
   });
 
   it('同区域重复字段在 fieldRuntimeStates 中记录各自 fieldIndex，getFieldDetail 按索引匹配状态', () => {
@@ -174,6 +197,27 @@ describe('BillTemplate Collector', () => {
     const secondDetail = getFieldDetail(snapshot, { areaCode: 'boeHeader', fieldCode: 'leId', rowIndex: 0, fieldIndex: 1 });
     expect(secondDetail?.runtimeState?.fieldIndex).toBe(1);
     expect(secondDetail?.runtimeState?.visible).toBe(false);
+  });
+
+  it('同一组件身份跨采集稳定，且与另一个同类型草稿隔离', () => {
+    const component = { template: [], data: { boeHeader: [{ amount: 10 }] } };
+    const collector = createBillTemplateCollector(component);
+    const key = collector.collect().meta?.runtimeInstanceKey;
+    component.data.boeHeader[0]!.amount = 20;
+    expect(key).toMatch(/^inst-\d+$/);
+    expect(collector.collect().meta?.runtimeInstanceKey).toBe(key);
+    expect(createBillTemplateCollector(component).collect().meta?.runtimeInstanceKey).toBe(key);
+    expect(createBillTemplateCollector({ ...component }).collect().meta?.runtimeInstanceKey).not.toBe(key);
+  });
+
+  it('仅在显式提供 DTO 回调时采集其返回值', () => {
+    let calls = 0;
+    const collector = createBillTemplateCollector({ template: [] }, {
+      getFormattedBoeDto: () => { calls += 1; return { amount: 20 }; },
+    });
+    expect(calls).toBe(0);
+    expect(collector.collect().runtime).toMatchObject({ formattedBoeDto: { amount: 20 }, formattedDtoStatus: 'available' });
+    expect(calls).toBe(1);
   });
 
   it('没有显式 formatter 时不调用 dataFormat', () => {

@@ -9,6 +9,7 @@ import { attachBillTemplateInspector, attachTravelInspector, installBoeInspector
 import { SharedRegistrationPool } from './sharedRegistration';
 import { findTravelOwner, isMultiTravelOwner } from './travelOwner';
 import { isSupportedBoeVersion } from './boeVersion';
+import { DEFAULT_ADAPTER_VERSION } from './version';
 
 declare const process: { env?: { NODE_ENV?: string } } | undefined;
 declare const require: ((specifier: string) => unknown) | undefined;
@@ -54,7 +55,7 @@ function resolveLegacyDesign(): LegacyDesign {
 }
 
 export type ZfsBoeInspectorOptions = Partial<AdapterOptions>
-  & Pick<BillTemplateCollectorOptions, 'getApplySnapshot' | 'getTraceConditions'>
+  & Pick<BillTemplateCollectorOptions, 'getApplySnapshot' | 'getTraceConditions' | 'getFormattedBoeDto'>
   & {
     autoTravelCollector?: boolean;
     resolveTravelComponent?: (component: BillTemplateComponentLike) => TravelComponentLike | undefined;
@@ -78,7 +79,7 @@ function resolveOptions(component: BillTemplateComponentLike, options: ZfsBoeIns
   return {
     projectCode: options.projectCode ?? (typeof window === 'undefined' ? 'unknown-project' : window.location.host),
     environment,
-    adapterVersion: options.adapterVersion ?? '0.2.13',
+    adapterVersion: options.adapterVersion ?? DEFAULT_ADAPTER_VERSION,
     ...(options.zfsPackages ? { zfsPackages: options.zfsPackages } : {}),
     ...(resolvedVueVersion ? { vueVersion: resolvedVueVersion } : {}),
     compatibility: {
@@ -144,6 +145,7 @@ function registerBill(component: BillTemplateComponentLike, options: ZfsBoeInspe
   const dispose = attachBillTemplateInspector(component, {
     ...collectorOptions(resolved),
     ...(options.getApplySnapshot ? { getApplySnapshot: options.getApplySnapshot } : {}),
+    ...(options.getFormattedBoeDto ? { getFormattedBoeDto: options.getFormattedBoeDto } : {}),
   });
   let releaseTravel: (() => void) | undefined;
   if (options.autoTravelCollector !== false) {

@@ -5,12 +5,13 @@ import {
   CircleAlert,
   Database,
   LayoutDashboard,
+  ListChecks,
   Plane,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-vue-next';
 
-type ViewKey = 'overview' | 'fields' | 'issues' | 'travel' | 'runtime' | 'trace' | 'ai';
+type ViewKey = 'overview' | 'fields' | 'issues' | 'rules' | 'travel' | 'runtime' | 'trace' | 'ai';
 
 interface NavItem {
   key: ViewKey;
@@ -28,6 +29,7 @@ interface NavGroup {
 defineProps<{
   modelValue: ViewKey;
   issueCount?: number | undefined;
+  ruleCount?: number | undefined;
 }>();
 
 const emit = defineEmits<{
@@ -41,6 +43,7 @@ const navGroups: NavGroup[] = [
     items: [
       { key: 'overview', label: '单据概览', icon: LayoutDashboard },
       { key: 'issues', label: '问题列表', icon: CircleAlert },
+      { key: 'rules', label: '规则清单', icon: ListChecks },
     ],
   },
   {
@@ -92,6 +95,7 @@ const navGroups: NavGroup[] = [
           >
             {{ issueCount }}
           </span>
+          <span v-else-if="item.key === 'rules' && ruleCount !== undefined" class="boe-nav-count">{{ ruleCount }}</span>
         </button>
       </div>
     </template>

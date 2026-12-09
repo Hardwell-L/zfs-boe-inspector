@@ -29,8 +29,8 @@ export interface AiSession {
 interface ActiveRequest { id: number; sessionId: number; phase: 'preparing' | 'generating'; controller: AbortController; flush?: () => void }
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 export const sourceIdentity = (source: AiSource) => JSON.stringify([source.pageId, source.snapshot.meta.projectCode, source.snapshot.meta.environment, source.snapshot.instanceId,
-  // 无业务 ID 时，数据变化也无法排除切换了草稿；保守要求新会话。
-  source.snapshot.instanceId.endsWith(':active') ? source.snapshot.runtime.rawBillData : null]);
+  // 旧 Adapter 无组件身份时，仍以数据变化保守判断是否换了草稿。
+  source.snapshot.instanceId.endsWith(':active') ? source.snapshot.meta.runtimeInstanceKey ?? source.snapshot.runtime.rawBillData : null]);
 const evidenceIdentity = (item: AiEvidence) => JSON.stringify([item.path, item.kind, item.selection ? scopeIdentity(item.selection) : '']);
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 const requestLimitLabel = (bytesValue: number) => `${Math.round(bytesValue / 1000)} KB`;
@@ -474,7 +474,7 @@ export function useAiWorkspace(readSource: (session: AiSession) => Promise<AiSou
     for (const session of state.sessions) session.conditionsChanged = true;
     if (state.closed) state.closed.session.conditionsChanged = true;
   }, { flush: 'sync' });
-  watch(() => [state.settings.baseUrl, state.settings.model, state.settings.key, state.settings.maxTokens, state.settings.maxRequestBytes, state.settings.protocol, state.settings.addressMode, state.settings.reasoningEffort, state.settings.chatTokenMode], () => {
+  watch(() => [state.settings.baseUrl, state.settings.model, state.settings.key, state.settings.maxTokens, state.settings.maxRequestBytes, state.settings.idleTimeoutSeconds, state.settings.protocol, state.settings.addressMode, state.settings.reasoningEffort, state.settings.chatTokenMode], () => {
     testSequence += 1; state.test = { status: 'idle', message: '' };
   }, { flush: 'sync' });
   watch(() => knowledge.state.revision, () => {

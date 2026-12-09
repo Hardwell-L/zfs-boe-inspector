@@ -81,12 +81,18 @@ assert(
   '@zfs-boe-inspector/adapter-vue3 不得在 peerDependencies 中声明 @zfs/boe（避免项目预发布后缀冲突）',
 );
 
-const runtimeSource = await readFile(path.join(rootDir, 'packages/adapter-vue3/src/runtime.ts'), 'utf8');
-const adapterVersionMatch = runtimeSource.match(/adapterVersion:\s*options\.adapterVersion\s*\?\?\s*'([^']+)'/);
+const versionSource = await readFile(path.join(rootDir, 'packages/adapter-vue3/src/version.ts'), 'utf8');
+const adapterVersionMatch = versionSource.match(/export const DEFAULT_ADAPTER_VERSION\s*=\s*'([^']+)'/);
 assert(
   adapterVersionMatch?.[1] === adapterPackage.version,
-  `packages/adapter-vue3/src/runtime.ts 默认 adapterVersion (${adapterVersionMatch?.[1] ?? '未找到'}) 与 package.json 版本 (${adapterPackage.version}) 不一致`,
+  `DEFAULT_ADAPTER_VERSION (${adapterVersionMatch?.[1] ?? '未找到'}) 与 Adapter package.json 版本 (${adapterPackage.version}) 不一致`,
 );
+for (const file of ['runtime.ts', 'zfsBoe.ts', 'legacyZfsBoe.ts']) {
+  const source = await readFile(path.join(rootDir, 'packages/adapter-vue3/src', file), 'utf8');
+  assert(/adapterVersion:\s*options\.adapterVersion\s*\?\?\s*DEFAULT_ADAPTER_VERSION\b/.test(source)
+    && !/adapterVersion:\s*(?:options\.adapterVersion\s*\?\?\s*)?['"`]\d+\.\d+\.\d+/.test(source),
+  `${file} 必须统一使用 DEFAULT_ADAPTER_VERSION`);
+}
 
 const expectedExtensionTag = `extension-v${extensionPackage.version}`;
 const currentTag = process.env.GITHUB_REF_TYPE === 'tag'

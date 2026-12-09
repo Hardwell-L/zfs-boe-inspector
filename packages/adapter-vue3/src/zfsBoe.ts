@@ -24,11 +24,12 @@ import {
 import { SharedRegistrationPool } from './sharedRegistration';
 import { findTravelOwner } from './travelOwner';
 import { isSupportedBoeVersion } from './boeVersion';
+import { DEFAULT_ADAPTER_VERSION } from './version';
 
 declare const process: { env?: { NODE_ENV?: string } } | undefined;
 
 export type ZfsBoeInspectorOptions = Partial<AdapterOptions>
-  & Pick<BillTemplateCollectorOptions, 'getApplySnapshot'>
+  & Pick<BillTemplateCollectorOptions, 'getApplySnapshot' | 'getFormattedBoeDto'>
   & {
     getTraceConditions?: TraceConditionResolver;
     autoTravelCollector?: boolean;
@@ -65,7 +66,7 @@ function resolvedOptions(
   const resolved: AdapterOptions = {
     projectCode: options.projectCode ?? inferredProjectCode(),
     environment: options.environment ?? inferredEnvironment(),
-    adapterVersion: options.adapterVersion ?? '0.2.13',
+    adapterVersion: options.adapterVersion ?? DEFAULT_ADAPTER_VERSION,
     zfsPackages: {
       '@zfs/boe': boePackage.version,
       '@zfs/ui-plus': boePackage.dependencies?.['@zfs/ui-plus'] ?? 'unknown',
@@ -100,6 +101,7 @@ function registerBillTemplate(
     warningRules,
     ...(resolved.compatibility ? { compatibility: resolved.compatibility } : {}),
     ...(options.getApplySnapshot ? { getApplySnapshot: options.getApplySnapshot } : {}),
+    ...(options.getFormattedBoeDto ? { getFormattedBoeDto: options.getFormattedBoeDto } : {}),
     ...(options.getTraceConditions ? { getTraceConditions: options.getTraceConditions } : {}),
   });
   registrations.set(component, dispose);

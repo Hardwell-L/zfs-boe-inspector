@@ -205,20 +205,25 @@ export function traceChanges(event: TraceEvent) {
 }
 
 export function traceCursor(session?: TraceSession): TraceCursor | undefined {
-  return session ? { sessionId: session.id, offset: session.events.length, ended: !session.active } : undefined;
+  return session ? { sessionId: session.id, offset: session.events.length, ended: !session.active,
+    ...(session.networkEvents ? { networkOffset: session.networkEvents.length } : {}),
+  } : undefined;
 }
 
 export function mergeTraceUpdate(previous: TraceSession | undefined, update: TraceUpdate | undefined): TraceSession | undefined {
   if (!update) return;
-  const { reset, eventOffset, startSnapshot, conditionDefinitions, ...session } = update;
+  const { reset, eventOffset, networkOffset, networkEvents, startSnapshot, conditionDefinitions, ...session } = update;
   if (reset) {
-    if (!startSnapshot || eventOffset !== 0) throw new Error('过程记录初始数据不完整，请重新读取');
-    return { ...session, startSnapshot, ...(conditionDefinitions?.length ? { conditionDefinitions } : {}) };
+    if (!startSnapshot || eventOffset !== 0 || (networkOffset ?? 0) !== 0) throw new Error('过程记录初始数据不完整，请重新读取');
+    return { ...session, startSnapshot, ...(networkEvents ? { networkEvents } : {}), ...(conditionDefinitions?.length ? { conditionDefinitions } : {}) };
   }
   if (!previous || previous.id !== update.id || previous.events.length !== eventOffset) throw new Error('过程记录游标已失效，请重新读取');
+  if (networkOffset !== undefined && networkOffset !== (previous.networkEvents?.length ?? 0)) throw new Error('接口摘要游标已失效，请重新读取');
+  const mergedNetwork = networkEvents?.length ? [...(previous.networkEvents ?? []), ...networkEvents] : previous.networkEvents ?? networkEvents;
   const definitions = new Map<string, TraceConditionDefinition>((previous.conditionDefinitions ?? []).map((definition) => [definition.key, definition]));
   for (const definition of conditionDefinitions ?? []) definitions.set(definition.key, definition);
   return { ...previous, ...session, events: update.events.length ? [...previous.events, ...update.events] : previous.events,
+    ...(mergedNetwork ? { networkEvents: mergedNetwork } : {}),
     ...(definitions.size ? { conditionDefinitions: [...definitions.values()] } : {}) };
 }
 

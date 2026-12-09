@@ -5,6 +5,11 @@ import {
   type RuleEvaluation,
 } from '@zfs-boe-inspector/shared-types';
 
+export { collectTemplateStaticEndpoints, httpFailureCategory, MAX_NETWORK_EVENTS, MAX_NETWORK_RESPONSE_CHARS, normalizeSameOriginStaticPath, summarizeJsonResponse } from './networkEvidence';
+export { buildFieldLineageIndex, getFieldLineage } from './fieldLineage';
+export type { FieldLineage, LineageEdge, LineageRelationKind } from './fieldLineage';
+export { getAreaDetail, getFieldDetail, parseFieldDomId } from './fieldInspector';
+export { asRecord, extractFieldReferences, findDependencyCycle, parseStructuredJson } from './templateUtils';
 export { buildTravelView } from './travelView';
 export type { TravelCalendarRow, TravelRequestRow, TravelStandardRow, TravelViewModel } from './travelView';
 export {

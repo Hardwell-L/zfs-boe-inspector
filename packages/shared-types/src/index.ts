@@ -8,6 +8,8 @@ export interface RuntimeMetadata {
   projectCode: string;
   environment: string;
   adapterVersion: string;
+  /** 当前 Adapter 注册的组件身份，不能跨页面用作单据 ID。 */
+  runtimeInstanceKey?: string;
   zfsPackages?: Record<string, string>;
   vueVersion?: string;
   boeTypeCode?: string;
@@ -183,6 +185,7 @@ export interface BoeInspectionSnapshot {
     warningRuleNames?: string[];
   };
   overview?: BillOverviewSnapshot;
+  networkEvidence?: ObservedNetworkRequest[];
   travel?: TravelInspectionData;
   applyBoe?: ApplyBoeEvidenceSnapshot;
   warnings?: string[];
@@ -362,6 +365,30 @@ export interface TraceEvent {
   conditions?: TraceConditionRef[];
 }
 
+export interface TraceStartOptions {
+  observeNetwork?: boolean;
+}
+
+export type NetworkFailureCategory = 'http-4xx' | 'http-5xx' | 'network-error' | 'business-failed' | 'response-too-large' | 'non-json';
+export type NetworkResponseShape = 'array' | 'paged-list' | 'object' | 'empty-list' | 'unknown';
+
+export interface ObservedNetworkRequest {
+  id: string;
+  at: string;
+  source: 'adapter-xhr' | 'adapter-perf' | 'devtools';
+  method: string;
+  /** 命中模板静态端点的同源路径，不包含查询参数。 */
+  urlPath: string;
+  status?: number;
+  ok?: boolean;
+  durationMs?: number;
+  responseShape?: NetworkResponseShape;
+  responseRowKeys?: string[];
+  responseTopKeys?: string[];
+  keysTruncated?: boolean;
+  failureCategory?: NetworkFailureCategory;
+}
+
 export interface TraceSession {
   id: string;
   instanceId: string;
@@ -370,6 +397,9 @@ export interface TraceSession {
   stoppedAt?: string;
   reason?: string;
   events: TraceEvent[];
+  networkEvents?: ObservedNetworkRequest[];
+  networkObserveEnabled?: boolean;
+  networkEventsOmitted?: number;
   coverage: Array<{ method: string; supported: boolean }>;
   limitations: string[];
   startSnapshot: BoeInspectionSnapshot;
@@ -383,12 +413,14 @@ export interface TraceSession {
 export interface TraceCursor {
   sessionId: string;
   offset: number;
+  networkOffset?: number;
   ended?: boolean;
 }
 
 export interface TraceUpdate extends Omit<TraceSession, 'startSnapshot' | 'conditionDefinitions'> {
   reset: boolean;
   eventOffset: number;
+  networkOffset?: number;
   startSnapshot?: BoeInspectionSnapshot;
   conditionDefinitions?: TraceConditionDefinition[];
 }

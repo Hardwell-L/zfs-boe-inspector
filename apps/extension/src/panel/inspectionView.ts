@@ -1,5 +1,5 @@
 import type { BoeInspectionSnapshot, FieldDetail, FieldSelection, JsonValue, RuleEvaluation } from '@zfs-boe-inspector/shared-types';
-import type { RuleDiagnosticEntry } from '@zfs-boe-inspector/core';
+import { getFieldDetail, type RuleDiagnosticEntry } from '@zfs-boe-inspector/core';
 
 export function record(value: unknown): Record<string, JsonValue> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, JsonValue> : {};
@@ -26,55 +26,24 @@ export function fieldAreas(snapshot?: BoeInspectionSnapshot) {
 
 /** 旧 Adapter 不支持配置索引时，从同一快照恢复配置详情。 */
 export function indexedFieldDetail(snapshot: BoeInspectionSnapshot, selection: FieldSelection): FieldDetail | undefined {
-  const area = snapshot.config.template.find((value) => record(value).areaCode === selection.areaCode);
-  const fields = record(area).areaFields;
-  if (!Array.isArray(fields) || typeof selection.fieldIndex !== 'number' || !Number.isInteger(selection.fieldIndex)) return;
-  const targetFieldIndex = selection.fieldIndex;
-  const field = fields[targetFieldIndex];
-  const config = record(field);
-  if (!field || (String(config.fieldCode ?? '') !== selection.fieldCode && config.labelCode !== selection.fieldCode)) return;
-  const groups: FieldDetail['groups'] = [];
-  for (const descriptor of snapshot.config.fieldDescriptors?.[String(config.fieldType)] ?? []) {
-    let group = groups.find((item) => item.key === descriptor.classify);
-    if (!group) {
-      group = { key: descriptor.classify, label: ({ base: '基本', advance: '高级', data: '数据源' } as Record<string, string>)[descriptor.classify] ?? descriptor.classify, items: [] };
-      groups.push(group);
-    }
-    group.items.push({ ...descriptor, ...(config[descriptor.code] === undefined ? {} : { value: config[descriptor.code] }) });
-  }
-  const fieldCode = String(config.fieldCode ?? selection.fieldCode);
-  const rows = record(snapshot.runtime.rawBillData)[selection.areaCode];
-  const value = record(Array.isArray(rows) ? rows[selection.rowIndex] : undefined)[fieldCode];
-  const matchingStates = snapshot.config.fieldRuntimeStates?.filter((state) => (
-    state.areaCode === selection.areaCode
-      && state.fieldCode === fieldCode
-      && state.rowIndex === selection.rowIndex
-  )) ?? [];
-  let runtimeState = matchingStates.some((state) => state.fieldIndex !== undefined)
-    ? matchingStates.find((state) => state.fieldIndex === targetFieldIndex)
-    : undefined;
-  if (!runtimeState && !matchingStates.some((state) => state.fieldIndex !== undefined)) {
-    const duplicateIndices = fields.reduce<number[]>((indices, item, idx) => {
-      if (String(record(item).fieldCode ?? '') === fieldCode) indices.push(idx);
-      return indices;
-    }, []);
-    if (duplicateIndices.length > 1) {
-      const ordinalIndex = duplicateIndices.indexOf(targetFieldIndex);
-      if (ordinalIndex >= 0 && matchingStates.length === duplicateIndices.length) {
-        runtimeState = matchingStates[ordinalIndex];
-      }
-    } else {
-      runtimeState = matchingStates[0];
-    }
-  }
-  return { selection: { ...selection, fieldCode }, field, area: area!, groups,
-    ...(value === undefined ? {} : { value }), ...(runtimeState ? { runtimeState } : {}) };
+  if (typeof selection.fieldIndex !== 'number' || !Number.isInteger(selection.fieldIndex)) return undefined;
+  return getFieldDetail(snapshot, selection);
 }
 
 export const categoryLabels: Record<RuleEvaluation['category'], string> = {
   'field-config': '字段配置', 'validation-rule': '校验规则', 'calculation-rule': '计算规则',
   'dynamic-rule': '动态规则', 'apply-boe': '关联申请', 'travel-standard': '差旅标准',
 };
+
+export function affectedRowIndexes(paths: string[], areaCode: string, fieldCode: string): number[] {
+  const prefix = `runtime.rawBillData.${areaCode}.`;
+  const suffix = `.${fieldCode}`;
+  return [...new Set(paths.flatMap((path) => {
+    if (!path.startsWith(prefix) || !path.endsWith(suffix)) return [];
+    const row = path.slice(prefix.length, -suffix.length);
+    return /^\d+$/.test(row) ? [Number(row)] : [];
+  }))];
+}
 
 export function issueItems(snapshot: BoeInspectionSnapshot | undefined, evaluations: RuleEvaluation[], diagnostics: RuleDiagnosticEntry[] = []) {
   const areas = fieldAreas(snapshot);
@@ -112,15 +81,26 @@ export function issueItems(snapshot: BoeInspectionSnapshot | undefined, evaluati
           label: `${field.fieldName || field.fieldCode || '未命名字段'}${field.duplicateCount > 1 ? `（重复 ${field.duplicateOrdinal}/${field.duplicateCount}）` : ''} · ${area.areaName}` });
       }
     };
+    const fieldsWithIndexedRows = new Set<string>();
     for (const path of evaluation.evidencePaths) {
       const config = /^config\.template\.(\d+)(?:\.areaFields\.(\d+))?(?:\.|$)/.exec(path);
       if (config) {
         const area = areas[Number(config[1])];
-        if (area) add(area.areaCode, undefined, 0, config[2] === undefined ? undefined : Number(config[2]));
+        if (!area) continue;
+        const fieldIndex = config[2] === undefined ? undefined : Number(config[2]);
+        const code = fieldIndex === undefined ? undefined : String(area.fields[fieldIndex]?.fieldCode ?? '');
+        const rows = code ? affectedRowIndexes(evaluation.evidencePaths, area.areaCode, code) : [];
+        if (code && rows.some((row) => row > 0)) {
+          fieldsWithIndexedRows.add(JSON.stringify([area.areaCode, code]));
+          for (const rowIndex of rows) add(area.areaCode, code, rowIndex, fieldIndex);
+        } else add(area.areaCode, undefined, 0, fieldIndex);
       }
+    }
+    for (const path of evaluation.evidencePaths) {
       const area = areasByLength.find((item) => path === `runtime.rawBillData.${item.areaCode}` || path.startsWith(`runtime.rawBillData.${item.areaCode}.`));
       if (area) {
         const tail = path.slice(`runtime.rawBillData.${area.areaCode}`.length + 1).split('.');
+        if (fieldsWithIndexedRows.has(JSON.stringify([area.areaCode, tail[1]]))) continue;
         add(area.areaCode, tail[1], /^\d+$/.test(tail[0] ?? '') ? Number(tail[0]) : 0);
       }
     }

@@ -146,3 +146,53 @@ describe('SSE、终态与流式更新性能', () => {
     expect(append).toHaveBeenCalledTimes(2); expect(append).toHaveBeenLastCalledWith('末尾');
   });
 });
+
+describe('流式无响应超时', () => {
+  it('迁移旧配置、拒绝超界设置且不发出请求', async () => {
+    expect(normalizeAiSettings({}).idleTimeoutSeconds).toBe(120);
+    expect(normalizeAiSettings({ idleTimeoutSeconds: 600 }).idleTimeoutSeconds).toBe(600);
+    for (const value of [0, 29, 601, 50.5, Infinity]) {
+      expect(normalizeAiSettings({ idleTimeoutSeconds: value }).idleTimeoutSeconds).toBe(120);
+    }
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    await expect(testAiConnection(settings({ idleTimeoutSeconds: 601 }))).rejects.toThrow('30—600');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  async function start() {
+    vi.stubGlobal('window', globalThis);
+    vi.useFakeTimers();
+    let writer!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(value) { writer = value; } });
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, options: { signal: AbortSignal }) => {
+      options.signal.addEventListener('abort', () => writer.error(new Error('mock fetch aborted')), { once: true });
+      return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+    }));
+    const config = settings({ idleTimeoutSeconds: 30 });
+    const onText = vi.fn();
+    const result = streamAnswer(config, prepareAiRequest(config, messages), new AbortController().signal, onText);
+    await vi.advanceTimersByTimeAsync(0);
+    const push = (content: string, finish = false) => {
+      writer.enqueue(new TextEncoder().encode(frame({ choices: [{ delta: { content }, ...(finish ? { finish_reason: 'stop' } : {}) }] })));
+    };
+    return { result, onText, push };
+  }
+
+  it('持续有数据时生成总时长可以超过空闲限制', async () => {
+    const { result, onText, push } = await start();
+    await vi.advanceTimersByTimeAsync(20_000); push('一');
+    await vi.advanceTimersByTimeAsync(20_000); push('二', true);
+    expect(await result).toEqual({ status: 'complete' });
+    expect(onText.mock.calls.flat()).toEqual(['一', '二']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('空闲超时保留已接收文本并清理定时器', async () => {
+    const { result, onText, push } = await start();
+    await vi.advanceTimersByTimeAsync(10_000); push('部分正文');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await result).toEqual({ status: 'error', error: '模型超过 30 秒无响应，已保留收到的内容' });
+    expect(onText.mock.calls.flat()).toEqual(['部分正文']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

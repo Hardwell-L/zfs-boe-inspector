@@ -1,6 +1,6 @@
 import { getByPath, isEmpty, type RuleDiagnosticEntry } from '@zfs-boe-inspector/core';
 import type { BoeInspectionSnapshot, FieldSelection, RuleEvaluation } from '@zfs-boe-inspector/shared-types';
-import { displayValue, fieldAreas, issueItems, record, structured } from './inspectionView';
+import { affectedRowIndexes, displayValue, fieldAreas, issueItems, record, structured } from './inspectionView';
 
 export interface IssueFact {
   label: string;
@@ -152,13 +152,13 @@ function hasDynamicShowRule(value: unknown): boolean {
   return true;
 }
 
-function fieldVisibility(snapshot: BoeInspectionSnapshot | undefined, areaCode: string, fieldCode: string, field: FieldModel) {
+function fieldVisibility(snapshot: BoeInspectionSnapshot | undefined, areaCode: string, fieldCode: string, field: FieldModel, rowIndex = 0) {
   const runtimeStateAvailable = snapshot?.meta.compatibility?.fieldRuntime !== 'unavailable';
   const runtimeState = resolveFieldRuntimeState(
     snapshot?.config.fieldRuntimeStates,
     areaCode,
     fieldCode,
-    0,
+    rowIndex,
     field.fieldIndex,
     field.duplicateOrdinal,
     field.duplicateCount,
@@ -186,7 +186,9 @@ function fieldVisibility(snapshot: BoeInspectionSnapshot | undefined, areaCode: 
       ?? toBoolean(field.isShow)
       ?? toBoolean(extendObj?.show)
       ?? toBoolean(field.show));
-  const visible = runtimeState?.visible ?? (runtimeStateAvailable ? templateVisible : staticFallbackVisible);
+  const visible = runtimeState?.visible ?? (rowIndex === 0
+    ? (runtimeStateAvailable ? templateVisible : staticFallbackVisible)
+    : (hasDynamicCondition ? undefined : staticFallbackVisible));
 
   let text = '显示（默认）';
   if (hasDynamicCondition) {
@@ -207,12 +209,13 @@ function fieldVisibility(snapshot: BoeInspectionSnapshot | undefined, areaCode: 
   };
 }
 
-function currentFieldValue(snapshot: BoeInspectionSnapshot | undefined, areaCode: string, fieldCode: string): unknown {
+function currentFieldValue(snapshot: BoeInspectionSnapshot | undefined, areaCode: string, fieldCode: string, rowIndex = 0, fieldIndex?: number): unknown {
   const runtimeState = snapshot?.config.fieldRuntimeStates?.find(
-    (state) => state.areaCode === areaCode && state.fieldCode === fieldCode && state.rowIndex === 0,
+    (state) => state.areaCode === areaCode && state.fieldCode === fieldCode && state.rowIndex === rowIndex
+      && (fieldIndex === undefined || state.fieldIndex === fieldIndex),
   );
-  if (runtimeState?.value !== undefined) return runtimeState.value;
-  return getByPath(snapshot?.runtime.rawBillData, `${areaCode}.0.${fieldCode}`);
+  if (runtimeState?.value != null) return runtimeState.value;
+  return getByPath(snapshot?.runtime.rawBillData, `${areaCode}.${rowIndex}.${fieldCode}`);
 }
 
 function fieldDisplayName(field: FieldModel | undefined, fallbackCode = ''): string {
@@ -325,12 +328,13 @@ export function presentIssues(
         : fieldsByIdentity.get(`${target.selection.areaCode}.${target.selection.fieldCode}`)?.[0];
       const baseName = fieldDisplayName(field, target.selection.fieldCode);
       const dupTag = field && field.duplicateCount > 1 ? ` #${field.duplicateOrdinal}` : '';
+      const rowTag = target.selection.rowIndex > 0 ? ` · 第 ${target.selection.rowIndex + 1} 行` : '';
       const fieldType = field?.fieldType ? String(field.fieldType) : undefined;
-      const vis = field ? fieldVisibility(snapshot, target.selection.areaCode, target.selection.fieldCode, field) : undefined;
+      const vis = field ? fieldVisibility(snapshot, target.selection.areaCode, target.selection.fieldCode, field, target.selection.rowIndex) : undefined;
       return {
         selection: target.selection,
-        shortLabel: `${baseName}${dupTag}`,
-        fullLabel: target.label,
+        shortLabel: `${baseName}${dupTag}${rowTag}`,
+        fullLabel: `${target.label}${rowTag}`,
         ...(fieldType ? { fieldType } : {}),
         ...(vis ? { visibilityText: vis.text } : {}),
       };
@@ -357,6 +361,9 @@ export function presentIssues(
     const facts: IssueFact[] = [];
 
     const ruleId = evaluation.ruleId;
+    const rowAware = ['FIELD_REQUIRED_READONLY_EMPTY', 'FIELD_REQUIRED_HIDDEN', 'FIELD_RUNTIME_TYPE_MISMATCH', 'FIELD_DYNAMIC_CONFIG_INVALID'].includes(ruleId);
+    const affectedRows = rowAware && primaryCode ? affectedRowIndexes(evaluation.evidencePaths, primaryAreaCode, primaryCode) : [];
+    const firstAffectedRow = affectedRows[0] ?? 0;
 
     if (ruleId === 'FIELD_DUPLICATE_IN_AREA') {
       const fieldItems = raw.targets.map((target, idx) => {
@@ -409,7 +416,7 @@ export function presentIssues(
       impact = '缺少字段编码(fieldCode)时，运行时行数据、表单校验绑定（prop）及字段联动规则均无法识别该字段。';
       actionGuide = '在单据设计器中为该字段补充有效的字段编码，或删除无效占位字段。';
     } else if (ruleId === 'FIELD_REQUIRED_HIDDEN') {
-      const value = currentFieldValue(snapshot, primaryAreaCode, primaryCode);
+      const value = currentFieldValue(snapshot, primaryAreaCode, primaryCode, firstAffectedRow, firstAffectedRow > 0 ? primaryTarget?.selection.fieldIndex : undefined);
       const emptyVal = isEmpty(value);
       const hasDynamicShow = primaryField
         ? fieldVisibility(snapshot, primaryAreaCode, primaryCode, primaryField).hasDynamicCondition
@@ -431,7 +438,7 @@ export function presentIssues(
       impact = '按 BOE 前端逻辑（billValid#requiredValidate 与 areaRow#initRules），隐藏字段不参与前端必填校验，当前状态不会在前端提交时拦截；若后续满足动态显隐条件变为显示且值仍为空，则会触发必填校验拦截。后端审批节点组件权限（requiredState）独立于模板显隐，不在前端快照观测范围内。';
       actionGuide = '确认该字段动态显示后可由用户填写或由公式/联动自动带出；若业务上无需必填，请取消必填或改用动态必填(requireSet)仅在显示时开启必填。';
     } else if (ruleId === 'FIELD_REQUIRED_READONLY_EMPTY') {
-      const value = currentFieldValue(snapshot, primaryAreaCode, primaryCode);
+      const value = currentFieldValue(snapshot, primaryAreaCode, primaryCode, firstAffectedRow, firstAffectedRow > 0 ? primaryTarget?.selection.fieldIndex : undefined);
       headline = `「${primaryName}」必填但改不了，且目前是空的`;
       plainSummary = '当前提交会被拦住；请检查联动或公式能否带出值，或确认是否应允许填写、取消必填。';
       designerLocation = '基本/高级属性 · 只读与必填';
@@ -597,6 +604,11 @@ export function presentIssues(
       plainSummary = isDynamic ? '条件取不到需要的字段值；请核对显示、编辑或必填条件中的引用。' : '公式找不到需要的字段，结果可能不对；请核对引用字段是否改名或移了位置。';
       impact = isDynamic ? '动态显隐/编辑/必填条件始终取不到该字段值，条件判断会偏离预期。' : '公式求值时该变量为空或报错，导致计算金额不准。';
       actionGuide = '核对模板中是否已删除或重命名被引用字段，或检查区域编码前缀是否写错。';
+    } else if (ruleId === 'FIELD_DYNAMIC_CONFIG_INVALID' && evaluation.evidencePaths.includes('config.fieldRuntimeStates')) {
+      headline = primaryName ? `「${primaryName}」的动态状态采集失败` : evaluation.summary;
+      plainSummary = '无法确认相关字段的显示、编辑或必填状态。';
+      impact = evaluation.reason || plainSummary;
+      actionGuide = '检查宿主动态配置及运行时错误后重新采集。';
     } else if (ruleId === 'FIELD_DYNAMIC_CONFIG_INVALID' || ruleId === 'FIELD_COMPUTE_CONFIG_INVALID' || ruleId === 'FIELD_CONFIG_PARSE_ERROR' || ruleId === 'FIELD_DATASOURCE_CONFIG_INVALID') {
       const attr = extractConfigAttr(evaluation.evidencePaths);
       headline = `「${primaryName}」的${attr ? propertyName(attr) : '配置项'}格式损坏（非有效 JSON）`;
@@ -635,6 +647,14 @@ export function presentIssues(
       plainSummary = '暂不能判断脚本是否有效；请在单据页面实际操作一次。';
       impact = '快照仅采集了函数签名而非代码实现，插件不会主动执行该函数，不代表配置错误。';
       actionGuide = '请在业务页面手动触发对应操作，确认页面表现符合预期。';
+    } else if (ruleId === 'FIELD_TRANS_SOURCE_MISSING' || ruleId === 'FIELD_ROW_KEY_MISSING' && evaluation.status === 'issue') {
+      designerLocation = '数据源 · 主键与字段转换';
+      headline = ruleId === 'FIELD_ROW_KEY_MISSING'
+        ? `「${primaryName || primaryCode}」的接口样本缺少默认行主键`
+        : `「${primaryName || primaryCode}」的接口样本缺少回填源字段`;
+      plainSummary = '这是当前录制样本的结果，不表示所有查询条件下都缺少该字段。';
+      impact = evaluation.reason || plainSummary;
+      actionGuide = evaluation.suggestion || '核对 BOE 数据源的字段键名与设计器配置。';
     } else if (ruleId === 'FIELD_ROW_KEY_MISSING' || ruleId === 'FIELD_TRANS_SOURCE_UNVERIFIED') {
       designerLocation = '数据源 · 主键与字段转换';
       impact = evaluation.summary;
@@ -678,6 +698,12 @@ export function presentIssues(
       plainSummary = '这项没有足够的数据来判断，不代表配置有问题；可在技术详情查看缺少的依据。';
       facts.length = 0;
       impact = evaluation.reason || evaluation.summary;
+    }
+    if (affectedRows.some((row) => row > 0)) {
+      const label = /（(第 [\d、]+ 行)）$/.exec(evaluation.summary)?.[1]
+        ?? `第 ${affectedRows.map((row) => row + 1).join('、')} 行`;
+      facts.push({ label: '受影响行', value: label });
+      if (!headline.endsWith(`（${label}）`)) headline += `（${label}）`;
     }
     plainSummary ||= actionGuide || impact;
 

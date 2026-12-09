@@ -6,6 +6,7 @@ export interface AiSettings {
   remember: boolean;
   maxTokens: number;
   maxRequestBytes: number;
+  idleTimeoutSeconds: number;
   protocol: 'chat' | 'responses';
   addressMode: 'auto' | 'v1' | 'preserve';
   reasoningEffort: typeof REASONING_EFFORTS[number];
@@ -15,9 +16,12 @@ export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: s
 export const DEFAULT_REQUEST_BYTES = 150_000;
 export const MIN_REQUEST_BYTES = 32_000;
 export const MAX_REQUEST_BYTES = 2_000_000;
+export const DEFAULT_IDLE_TIMEOUT_SECONDS = 120;
+export const MIN_IDLE_TIMEOUT_SECONDS = 30;
+export const MAX_IDLE_TIMEOUT_SECONDS = 600;
 export const defaultAiSettings: AiSettings = {
   baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash', key: '', remember: false, maxTokens: 4096,
-  maxRequestBytes: DEFAULT_REQUEST_BYTES, protocol: 'chat', addressMode: 'auto', reasoningEffort: 'default', chatTokenMode: 'auto',
+  maxRequestBytes: DEFAULT_REQUEST_BYTES, idleTimeoutSeconds: DEFAULT_IDLE_TIMEOUT_SECONDS, protocol: 'chat', addressMode: 'auto', reasoningEffort: 'default', chatTokenMode: 'auto',
 };
 
 export function aiEndpoint(settings: Pick<AiSettings, 'baseUrl' | 'addressMode' | 'protocol'>, models = false): string {
@@ -48,6 +52,7 @@ export function normalizeAiSettings(saved: Partial<AiSettings> = {}): AiSettings
     maxTokens: Number.isInteger(saved.maxTokens) && saved.maxTokens! >= 128 && saved.maxTokens! <= 65536 ? saved.maxTokens! : 4096,
     maxRequestBytes: Number.isInteger(saved.maxRequestBytes) && saved.maxRequestBytes! >= MIN_REQUEST_BYTES && saved.maxRequestBytes! <= MAX_REQUEST_BYTES
       ? saved.maxRequestBytes! : DEFAULT_REQUEST_BYTES,
+    idleTimeoutSeconds: validIdleTimeout(saved.idleTimeoutSeconds) ? saved.idleTimeoutSeconds : DEFAULT_IDLE_TIMEOUT_SECONDS,
   };
 }
 export async function loadAiSettings(): Promise<AiSettings> {
@@ -62,6 +67,7 @@ function validateSettings(settings: AiSettings) {
   aiEndpoint(settings);
   validateOutputLimit(settings.maxTokens);
   validateRequestLimit(settings.maxRequestBytes);
+  validateIdleTimeout(settings.idleTimeoutSeconds);
   if (!['chat', 'responses'].includes(settings.protocol) || !['auto', 'v1', 'preserve'].includes(settings.addressMode)
     || !REASONING_EFFORTS.includes(settings.reasoningEffort) || !['auto', 'max_tokens', 'max_completion_tokens'].includes(settings.chatTokenMode)) {
     throw new Error('模型配置无效，请检查协议、地址及推理设置');
@@ -154,8 +160,18 @@ export function validateRequestLimit(value: number) {
   }
 }
 
+function validIdleTimeout(value: number | undefined): value is number {
+  return value !== undefined && Number.isInteger(value) && value >= MIN_IDLE_TIMEOUT_SECONDS && value <= MAX_IDLE_TIMEOUT_SECONDS;
+}
+
+function validateIdleTimeout(value: number) {
+  if (!validIdleTimeout(value)) throw new Error(`流式无响应超时请输入 ${MIN_IDLE_TIMEOUT_SECONDS}—${MAX_IDLE_TIMEOUT_SECONDS} 秒的整数`);
+}
+
 // 按完整 SSE 事件解析，避免网络分块截断 UTF-8、CRLF 或多行 data。
-export async function readAiStream(body: ReadableStream<Uint8Array>, protocol: AiSettings['protocol'], onText: (text: string) => void): Promise<StreamResult> {
+export async function readAiStream(
+  body: ReadableStream<Uint8Array>, protocol: AiSettings['protocol'], onText: (text: string) => void, onActivity?: () => void,
+): Promise<StreamResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let pending = ''; let data: string[] = []; let eventBytes = 0; let received = false;
@@ -193,6 +209,7 @@ export async function readAiStream(body: ReadableStream<Uint8Array>, protocol: A
   try {
     while (!terminal) {
       const { value, done } = await reader.read();
+      if (value?.byteLength) onActivity?.();
       pending += decoder.decode(value, { stream: !done });
       let offset = 0;
       for (let i = 0; i < pending.length && !terminal; i += 1) {
@@ -218,19 +235,25 @@ export async function streamAnswer(
   const abort = () => controller.abort();
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) controller.abort();
-  const timeout = window.setTimeout(abort, 120_000);
+  let timeout: number | undefined;
+  const resetIdleTimer = () => {
+    window.clearTimeout(timeout);
+    if (!controller.signal.aborted) timeout = window.setTimeout(abort, settings.idleTimeoutSeconds * 1000);
+  };
   try {
     validateSettings(settings);
     if (prepared.bytes > settings.maxRequestBytes) throw new Error('请求超过配置的字节上限，请缩小范围');
+    resetIdleTimer();
     const response = await fetch(aiEndpoint(settings), {
       method: 'POST', redirect: 'error', signal: controller.signal, headers: headers(settings), body: prepared.json,
     });
     if (!response.ok) throw requestError(response.status);
+    resetIdleTimer();
     if (!response.body) throw new Error('模型服务没有返回响应内容');
     if (!response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('服务未返回兼容的 SSE 流');
-    return await readAiStream(response.body, settings.protocol, onText);
+    return await readAiStream(response.body, settings.protocol, onText, resetIdleTimer);
   } catch (error) {
-    if (controller.signal.aborted) return signal.aborted ? { status: 'stopped' } : { status: 'error', error: '请求超过 120 秒，已保留收到的内容' };
+    if (controller.signal.aborted) return signal.aborted ? { status: 'stopped' } : { status: 'error', error: `模型超过 ${settings.idleTimeoutSeconds} 秒无响应，已保留收到的内容` };
     return { status: 'error', error: error instanceof Error ? error.message : String(error) };
   } finally { window.clearTimeout(timeout); signal.removeEventListener('abort', abort); }
 }

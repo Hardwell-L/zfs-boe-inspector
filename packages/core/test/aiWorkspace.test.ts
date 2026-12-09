@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useAiWorkspace, type AiAnswer, type AiSource } from '../../../apps/extension/src/panel/useAiWorkspace';
-import { createRedactor } from '../../../apps/extension/src/panel/aiContext';
+import { sourceIdentity, useAiWorkspace, type AiAnswer, type AiSource } from '../../../apps/extension/src/panel/useAiWorkspace';
+import type { ObservedNetworkRequest, TraceSession } from '@zfs-boe-inspector/shared-types';
+import { buildAiEvidence, createRedactor } from '../../../apps/extension/src/panel/aiContext';
+import { mergeTraceUpdate, traceCursor } from '../../../apps/extension/src/panel/traceView';
 import { loadAiHistory, saveAiHistory } from '../../../apps/extension/src/panel/aiHistory';
 vi.mock('../../../apps/extension/src/panel/aiHistory', async (original) => ({
   ...await original<object>(), loadAiHistory: vi.fn().mockResolvedValue([]), saveAiHistory: vi.fn().mockResolvedValue(true),
@@ -149,4 +151,75 @@ describe('AI 按需初始化', () => {
     workspace.activate();
     expect(loadAiHistory).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('草稿会话身份', () => {
+  function draft(name: string, runtimeInstanceKey?: string): AiSource {
+    const current = structuredClone(source);
+    current.snapshot.instanceId = 'CL02:active';
+    current.snapshot.runtime.rawBillData = { header: [{ name }] };
+    if (runtimeInstanceKey) current.snapshot.meta.runtimeInstanceKey = runtimeInstanceKey;
+    return current;
+  }
+
+  it('同一草稿编辑后可继续发送，但不同组件和断连会使原会话失效', async () => {
+    let current = draft('编辑前', 'inst-1');
+    const workspace = useAiWorkspace(async () => current);
+    workspace.state.settingsReady = true;
+    workspace.state.settings.key = 'test-key';
+    workspace.setSource(current);
+    const session = workspace.create([{ kind: 'field', areaCode: 'header', fieldCode: 'name', rowIndex: 0 }])!;
+    session.draft = '解释字段';
+    const originalIdentity = sourceIdentity(current);
+    current = draft('编辑后', 'inst-1');
+    expect(sourceIdentity(current)).toBe(originalIdentity);
+    workspace.setSource(current);
+    expect(workspace.available(session)).toBe(true);
+    const fetch = vi.fn().mockResolvedValue(new Response('data: {"choices":[{"delta":{"content":"完成"},"finish_reason":"stop"}]}\n\n', {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    vi.stubGlobal('fetch', fetch);
+    await workspace.send(session);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(session.answers[0]?.status).toBe('complete');
+    workspace.setSource(draft('另一单', 'inst-2'));
+    expect(workspace.available(session)).toBe(false);
+    workspace.setSource(undefined);
+    workspace.setSource(current);
+    expect(workspace.available(session)).toBe(false);
+  });
+
+  it('旧版草稿不具备组件身份，仍使用单据内容保守判断', () => {
+    const previous = draft('编辑前');
+    const current = draft('编辑后');
+    const workspace = useAiWorkspace(async () => current);
+    workspace.state.settingsReady = true;
+    workspace.setSource(previous);
+    const session = workspace.create()!;
+    expect(workspace.available(session)).toBe(true);
+    workspace.setSource(current);
+    expect(sourceIdentity(current)).not.toBe(sourceIdentity(previous));
+    expect(workspace.available(session)).toBe(false);
+  });
+});
+
+it('网络游标独立推进，AI 仅纳入本次选择范围内的接口摘要', () => {
+  const snapshot = structuredClone(source.snapshot);
+  snapshot.config.template = [{ areaCode: 'header', areaFields: [
+    { fieldCode: 'name', requestUrl: '/api/name' }, { fieldCode: 'code', requestUrl: '/api/code' },
+  ] }];
+  const event: ObservedNetworkRequest = { id: 'sample', at: snapshot.capturedAt, source: 'devtools', method: 'GET',
+    urlPath: '/api/name', status: 200, ok: true, responseShape: 'array', responseRowKeys: ['name'] };
+  const metadata = { id: 'trace', instanceId: snapshot.instanceId, active: true, startedAt: snapshot.capturedAt,
+    events: [], coverage: [], limitations: [] };
+  const trace: TraceSession = { ...metadata, startSnapshot: snapshot, networkEvents: [event] };
+  const next = mergeTraceUpdate(trace, { ...metadata, reset: false, eventOffset: 0, networkOffset: 1,
+    networkEvents: [{ ...event, id: 'later' }] });
+  expect(next?.networkEvents?.map(({ id }) => id)).toEqual(['sample', 'later']);
+  expect(traceCursor(next)).toMatchObject({ offset: 0, networkOffset: 2 });
+  expect(() => mergeTraceUpdate(trace, { ...metadata, reset: false, eventOffset: 0, networkOffset: 3 })).toThrow('接口摘要游标');
+  const evidence = buildAiEvidence(snapshot, [{ kind: 'field', areaCode: 'header', fieldCode: 'name', rowIndex: 0 }], [], trace);
+  expect(evidence.find(({ path }) => path === 'trace.networkEvidence')?.value).toMatchObject({ items: [event] });
+  expect(buildAiEvidence(snapshot, [{ kind: 'field', areaCode: 'header', fieldCode: 'code', rowIndex: 0 }], [], trace)
+    .some(({ path }) => path === 'trace.networkEvidence')).toBe(false);
 });

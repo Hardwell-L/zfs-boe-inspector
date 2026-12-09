@@ -9,6 +9,7 @@ import {
   type PickerOptions,
   type InspectionSelection,
   type TraceSession,
+  type TraceStartOptions,
   type TraceCursor,
   type TraceUpdate,
 } from '@zfs-boe-inspector/shared-types';
@@ -20,6 +21,7 @@ import {
 import { getAreaDetail, getFieldDetail } from './fieldInspector';
 import { FieldPicker } from './picker';
 import { TraceRecorder, type TraceTarget } from './trace';
+import { DEFAULT_ADAPTER_VERSION } from './version';
 
 export interface BoeInspectorBridge {
   getStatus(): BridgeStatus;
@@ -31,7 +33,7 @@ export interface BoeInspectorBridge {
   cancelFieldPicker(): PickerState;
   startPicker?(mode: 'field' | 'area', instanceId?: string, options?: PickerOptions): PickerState;
   locateSelection?(selection: InspectionSelection, instanceId?: string): boolean;
-  startTrace?(instanceId: string): TraceSession;
+  startTrace?(instanceId: string, options?: TraceStartOptions): TraceSession;
   stopTrace?(omitData?: boolean): TraceSession | undefined;
   getTrace?(): TraceSession | undefined;
   getTraceUpdate?(cursor?: TraceCursor): TraceUpdate | undefined;
@@ -55,7 +57,7 @@ export class BoeInspectorRuntime {
   constructor(options: AdapterOptions) {
     this.options = {
       ...options,
-      adapterVersion: options.adapterVersion ?? '0.2.13',
+      adapterVersion: options.adapterVersion ?? DEFAULT_ADAPTER_VERSION,
     };
   }
 
@@ -89,7 +91,7 @@ export class BoeInspectorRuntime {
     });
     const activeInstanceId = this.activeInstanceId(groups);
     const capabilities = ['continuous-picker', 'area-picker', 'locate-selection',
-      ...(this.options.traceSupported === false ? [] : ['trace', 'trace-values', 'trace-incremental'])];
+      ...(this.options.traceSupported === false ? [] : ['trace', 'trace-values', 'trace-incremental', 'trace-network'])];
     return {
       apiVersion: BRIDGE_API_VERSION,
       connected: instances.length > 0,
@@ -168,9 +170,14 @@ export class BoeInspectorRuntime {
       getStatus: () => this.getStatus(),
       startPicker: (mode, id, options) => this.startPicker(mode, id, options),
       locateSelection: (selection, id) => this.locateSelection(selection, id),
-      startTrace: (id) => {
+      startTrace: (id, options) => {
         if (this.options.traceSupported === false) throw new Error('当前低版本 Adapter 未启用过程记录');
-        return this.trace.start(id, this.registrations.flatMap(({ target }) => target ? [target] : []));
+        const canObserve = this.groupCollectors().size === 1
+          && this.registrations.filter(({ collector }) => collector.source === 'bill-template').length === 1;
+        const session = this.trace.start(id, this.registrations.flatMap(({ target }) => target ? [target] : []),
+          canObserve ? options : undefined);
+        if (options?.observeNetwork && !canObserve) session.limitations.push('页面包含多个单据组件，停用接口结构摘要以避免串单。');
+        return session;
       },
       stopTrace: (omitData) => { const session = this.trace.stop(); return omitData ? undefined : session; },
       getTraceUpdate: (cursor) => this.trace.getUpdate(cursor),

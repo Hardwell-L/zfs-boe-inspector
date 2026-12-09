@@ -6,11 +6,13 @@ import type {
   TraceCursor,
   TraceEvent,
   TraceSession,
+  TraceStartOptions,
   TraceStopDetail,
   TraceUpdate,
 } from '@zfs-boe-inspector/shared-types';
 import { toSerializable } from './serialize';
 import { traceTriggers } from './traceContext';
+import { collectTemplateStaticEndpoints, MAX_NETWORK_EVENTS, NetworkObserver } from './networkObserver';
 
 const METHODS: Record<string, string> = {
   updateBoeData: '字段更新',
@@ -63,10 +65,11 @@ export class TraceRecorder {
   private resolvingConditions = false;
   private eventTimes: number[] = [];
   private suppressedEvents = 0;
+  private readonly network = new NetworkObserver();
 
   constructor(private readonly snapshot: (instanceId: string) => BoeInspectionSnapshot) {}
 
-  start(instanceId: string, targets: TraceTarget[]): TraceSession {
+  start(instanceId: string, targets: TraceTarget[], options?: TraceStartOptions): TraceSession {
     this.stop('已开始新的记录');
     const startSnapshot = this.snapshot(instanceId);
     const startBytes = new TextEncoder().encode(JSON.stringify(startSnapshot)).length;
@@ -93,6 +96,25 @@ export class TraceRecorder {
     this.resolvingConditions = false;
     this.eventTimes = [];
     this.suppressedEvents = 0;
+    if (options?.observeNetwork === true) {
+      const session = this.session;
+      const pageHref = window.location?.href;
+      const paths = pageHref ? new Set(collectTemplateStaticEndpoints(startSnapshot, pageHref).keys()) : new Set<string>();
+      if (paths.size) {
+        session.networkEvents = [];
+        session.networkObserveEnabled = this.network.start(paths, (event) => {
+          if (!session.active || this.session !== session) return;
+          const bytes = new TextEncoder().encode(JSON.stringify(event)).length;
+          if (session.networkEvents!.length >= MAX_NETWORK_EVENTS || this.size + bytes > 5 * 1024 * 1024) {
+            session.networkEventsOmitted = (session.networkEventsOmitted ?? 0) + 1;
+          } else {
+            session.networkEvents!.push(event);
+            this.size += bytes;
+          }
+        });
+      }
+      if (!session.networkObserveEnabled) session.limitations.push('未启用接口结构摘要：当前快照没有匹配的同源静态端点，或当前页面无法观察接口。');
+    }
     for (const target of selected) {
       for (const method of Object.keys(METHODS)) this.wrap(target, method);
     }
@@ -114,20 +136,25 @@ export class TraceRecorder {
   getUpdate(cursor?: TraceCursor): TraceUpdate | undefined {
     const session = this.session;
     if (!session) return;
+    const requestedNetworkOffset = cursor?.networkOffset ?? 0;
     const reset = cursor?.sessionId !== session.id || !Number.isInteger(cursor?.offset)
-      || cursor!.offset < 0 || cursor!.offset > session.events.length;
+      || cursor!.offset < 0 || cursor!.offset > session.events.length || !Number.isInteger(requestedNetworkOffset)
+      || requestedNetworkOffset < 0 || requestedNetworkOffset > (session.networkEvents?.length ?? 0);
     const offset = reset ? 0 : cursor!.offset;
-    const { events, startSnapshot, endSnapshot, conditionDefinitions, ...meta } = session;
+    const { events, networkEvents, startSnapshot, endSnapshot, conditionDefinitions, ...meta } = session;
+    const networkOffset = reset ? 0 : requestedNetworkOffset;
     const newEvents = events.slice(offset);
     const keys = new Set(newEvents.flatMap((event) => (event.conditions ?? []).map((condition) => condition.key)));
     const definitions = reset ? conditionDefinitions : conditionDefinitions?.filter((definition) => keys.has(definition.key));
     return { ...meta, reset, eventOffset: offset, events: newEvents,
       ...(reset ? { startSnapshot } : {}),
+      ...(networkEvents ? { networkOffset, networkEvents: networkEvents.slice(networkOffset) } : {}),
       ...(definitions?.length ? { conditionDefinitions: definitions } : {}),
       ...(endSnapshot && (reset || !cursor?.ended) ? { endSnapshot } : {}) };
   }
 
   stop(reason = '用户停止记录', stopDetail?: TraceStopDetail): TraceSession | undefined {
+    this.network.stop();
     const session = this.session;
     if (!session?.active) return session;
     session.active = false;

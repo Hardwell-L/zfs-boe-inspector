@@ -7,6 +7,7 @@ import type {
 } from '@zfs-boe-inspector/shared-types';
 
 import { describeDependencies } from './dependencies';
+import { asRecord, extractFieldReferences as extractReferences, findDependencyCycle, parseStructuredJson as parseStructured } from './templateUtils';
 
 export type DiagnosticState = 'ok' | 'issue' | 'unverified';
 
@@ -63,23 +64,6 @@ interface TemplateField {
 
 const MAX_ROWS_PER_AREA = 50;
 
-function asRecord(value: unknown): Record<string, any> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, any>
-    : undefined;
-}
-
-function parseStructured(value: unknown): { value: unknown; error?: string } {
-  if (typeof value !== 'string') return { value };
-  const text = value.trim();
-  if (!text || !['{', '['].includes(text[0] ?? '')) return { value };
-  try {
-    return { value: JSON.parse(text) };
-  } catch (error) {
-    return { value, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
 function collectTemplateFields(snapshot: BoeInspectionSnapshot): TemplateField[] {
   return snapshot.config.template.flatMap((areaValue, areaIndex) => {
     const area = asRecord(areaValue);
@@ -104,51 +88,6 @@ function collectTemplateFields(snapshot: BoeInspectionSnapshot): TemplateField[]
       }];
     });
   });
-}
-
-function validReference(value: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$/.test(value)
-    && value !== 'undefined.undefined';
-}
-
-function extractReferences(value: unknown, currentArea = ''): string[] {
-  const result = new Set<string>();
-  const add = (candidate: unknown, allowLocal = false) => {
-    if (typeof candidate !== 'string') return;
-    const code = candidate.trim();
-    if (validReference(code)) {
-      result.add(code);
-      return;
-    }
-    if (allowLocal && /^[A-Za-z_][A-Za-z0-9_]*$/.test(code) && currentArea) {
-      result.add(`${currentArea}.${code}`);
-    }
-  };
-  const walk = (current: unknown) => {
-    if (typeof current === 'string') {
-      for (const match of current.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
-        add(`${match[1]}.${match[2]}`);
-      }
-      const parsed = parseStructured(current);
-      if (parsed.value !== current) walk(parsed.value);
-      return;
-    }
-    if (Array.isArray(current)) {
-      current.forEach(walk);
-      return;
-    }
-    const record = asRecord(current);
-    if (!record) return;
-    add(record.code);
-    add(record.__fieldCode);
-    add(record.sourceField, true);
-    add(record.targetField, true);
-    add(record.prevField, true);
-    if (record.type === 'fieldLiteral' || record.type === 'FieldLiteral') add(record.value, true);
-    for (const nested of Object.values(record)) walk(nested);
-  };
-  walk(value);
-  return [...result];
 }
 
 function dataRecord(snapshot: BoeInspectionSnapshot): Record<string, any> {
@@ -338,32 +277,6 @@ export function buildValidationDiagnostics(snapshot: BoeInspectionSnapshot): Rul
   return metrics(snapshot, 'validation-rule', '校验规则', entries);
 }
 
-function findCycle(graph: Map<string, Set<string>>): string[] | undefined {
-  const visiting = new Set<string>();
-  const visited = new Set<string>();
-  const stack: string[] = [];
-  const visit = (node: string): string[] | undefined => {
-    if (visiting.has(node)) return [...stack.slice(stack.indexOf(node)), node];
-    if (visited.has(node)) return undefined;
-    visiting.add(node);
-    stack.push(node);
-    for (const next of graph.get(node) ?? []) {
-      if (!graph.has(next)) continue;
-      const cycle = visit(next);
-      if (cycle) return cycle;
-    }
-    stack.pop();
-    visiting.delete(node);
-    visited.add(node);
-    return undefined;
-  };
-  for (const node of graph.keys()) {
-    const cycle = visit(node);
-    if (cycle) return cycle;
-  }
-  return undefined;
-}
-
 export function buildCalculationDiagnostics(snapshot: BoeInspectionSnapshot): RuleDiagnosticModel {
   const fields = collectTemplateFields(snapshot);
   const knownFields = knownFieldReferences(snapshot, fields);
@@ -415,7 +328,7 @@ export function buildCalculationDiagnostics(snapshot: BoeInspectionSnapshot): Ru
     }
   }
 
-  const cycle = findCycle(graph);
+  const cycle = findDependencyCycle(graph, { restrictToGraphNodes: true });
   if (cycle) {
     const [areaCode = '', fieldCode = ''] = cycle[0]?.split('.') ?? [];
     entries.unshift({

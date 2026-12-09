@@ -8,6 +8,7 @@ import type {
   PickerOptions,
   InspectionSelection,
   TraceSession,
+  TraceStartOptions,
   TraceCursor,
   TraceUpdate,
 } from '@zfs-boe-inspector/shared-types';
@@ -145,7 +146,7 @@ export const pageBridge = {
   locateAiSelection: (selection: InspectionSelection, id: string, expectedPage: string) => bridgeCall<boolean>('locateSelection', [selection, id], false, expectedPage),
   startPicker: (mode: 'field' | 'area', id: string, options?: PickerOptions, expectedPage = '') => bridgeCall<PickerState>('startPicker', [mode, id, options], false, expectedPage),
   locateSelection: (selection: InspectionSelection, id: string) => bridgeCall<boolean>('locateSelection', [selection, id]),
-  startTrace: (id: string, expectedPage = '') => bridgeCall<TraceSession>('startTrace', [id], false, expectedPage),
+  startTrace: (id: string, expectedPage = '', options?: TraceStartOptions) => bridgeCall<TraceSession>('startTrace', options ? [id, options] : [id], false, expectedPage),
   stopTrace: (expectedPage = '', omitData = false) => bridgeCall<TraceSession | undefined>('stopTrace', [omitData], false, expectedPage),
   getTraceUpdate: (cursor: TraceCursor | undefined, expectedPage = '') => bridgeCall<TraceUpdate | undefined>('getTraceUpdate', cursor ? [cursor] : [], false, expectedPage),
   getTrace: (expectedPage = '') => bridgeCall<TraceSession | undefined>('getTrace', [], false, expectedPage),

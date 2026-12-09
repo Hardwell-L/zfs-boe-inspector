@@ -62,6 +62,24 @@ describe('问题列表语义翻译与精准事实提取', () => {
     expect(results.map((item) => item.evaluation)).toEqual(preserved);
   });
 
+  it('明细行问题显示受影响行的值并跳转该行，而不是第一行', () => {
+    const snapshot = createBaseSnapshot();
+    snapshot.runtime.rawBillData = { boeHeader: [{ qcFlag: '首行非空' }, { qcFlag: '' }] };
+    const [item] = presentIssues(snapshot, [{
+      ruleId: 'FIELD_REQUIRED_READONLY_EMPTY', category: 'field-config', status: 'issue', severity: 'error',
+      summary: '必填字段 boeHeader.qcFlag 不可编辑且没有值（第 2 行）',
+      evidencePaths: ['config.template.0.areaFields.3', 'runtime.rawBillData.boeHeader.1.qcFlag'],
+    }]);
+    expect(item?.headline).toContain('第 2 行');
+    expect(item?.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: '当前值', value: '空' }),
+      expect.objectContaining({ label: '受影响行', value: '第 2 行' }),
+    ]));
+    expect(item?.targets.map(({ selection }) => selection)).toEqual([
+      { areaCode: 'boeHeader', fieldCode: 'qcFlag', fieldIndex: 3, rowIndex: 1 },
+    ]);
+  });
+
   it('重复字段按显隐区分错误与警告，并生成对比事实和简洁按钮名', () => {
     const snapshot = createBaseSnapshot();
     const evaluations: RuleEvaluation[] = [

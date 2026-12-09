@@ -120,6 +120,10 @@ onBeforeUnmount(cancelModels);
         <p class="muted">
           默认 150 KB；范围 32–2000 KB，仅限制发送的请求 JSON 大小。
         </p>
+        <label>流式无响应超时（秒）<input v-model.number="state.settings.idleTimeoutSeconds" :disabled="workspace.busy" type="number" min="30" max="600" step="10"></label>
+        <p class="muted">
+          默认 120 秒。持续接收流数据时会重新计时，不限制生成总时长。
+        </p>
       </section>
       <div class="ai-settings-actions">
         <button :disabled="workspace.busy" @click="workspace.save()">

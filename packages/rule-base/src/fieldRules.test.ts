@@ -598,3 +598,89 @@ describe('字段规则', () => {
     ])?.severity).toBe('error');
   });
 });
+
+describe('字段明细行诊断', () => {
+  it('聚合第 2、3 行的异常并保留实际行证据', () => {
+    const snapshot = createSnapshot();
+    snapshot.config.template = [{ areaCode: 'detail', areaFields: [
+      { fieldCode: 'cost', fieldType: 'amount' }, { fieldCode: 'count', fieldType: 'number' },
+    ] }];
+    snapshot.runtime.rawBillData = { detail: [{ cost: 10, count: 1 }, { cost: '', count: '错' }, { cost: null, count: false }] };
+    snapshot.config.fieldRuntimeStates = [1, 2].map((rowIndex) => ({
+      areaCode: 'detail', fieldCode: 'cost', rowIndex, visible: true, editable: false, required: true, evaluationError: `失败 ${rowIndex}`,
+    }));
+    const issues = evaluateFieldRules(snapshot).filter(({ status }) => status === 'issue');
+    for (const [id, field] of [
+      ['FIELD_DYNAMIC_CONFIG_INVALID', 'cost'], ['FIELD_REQUIRED_READONLY_EMPTY', 'cost'], ['FIELD_RUNTIME_TYPE_MISMATCH', 'count'],
+    ]) {
+      const matches = issues.filter(({ ruleId }) => ruleId === id);
+      expect(matches).toHaveLength(1);
+      expect(matches[0]?.summary).toContain('第 2、3 行');
+      expect(matches[0]?.evidencePaths).toEqual(expect.arrayContaining([
+        `runtime.rawBillData.detail.1.${field}`, `runtime.rawBillData.detail.2.${field}`,
+      ]));
+      expect(matches[0]?.evidencePaths).not.toContain(`runtime.rawBillData.detail.0.${field}`);
+    }
+  });
+
+  it('不从首行推断未采集明细的动态状态，也不误判截断的数据类型', () => {
+    const snapshot = createSnapshot();
+    snapshot.config.template = [{ areaCode: 'detail', areaFields: [{ fieldCode: 'cost', fieldType: 'amount',
+      _showFlag: 'on', _editFlag: 'off', _requireFlag: 'on', show: [{ operator: 'and' }],
+    }] }];
+    snapshot.runtime.rawBillData = { detail: [{ cost: 10 }, { cost: '' }, { cost: { __kind: 'truncated' } }] };
+    const issues = evaluateFieldRules(snapshot).filter(({ status }) => status === 'issue');
+    expect(issues.map(({ ruleId }) => ruleId)).not.toContain('FIELD_REQUIRED_READONLY_EMPTY');
+    expect(issues.map(({ ruleId }) => ruleId)).not.toContain('FIELD_RUNTIME_TYPE_MISMATCH');
+  });
+
+  it('每区域最多检查 50 行，每个聚合问题最多附带 5 条运行时路径', () => {
+    const snapshot = createSnapshot();
+    snapshot.config.template = [{ areaCode: 'detail', areaFields: [{ fieldCode: 'cost', fieldType: 'amount' }] }];
+    snapshot.runtime.rawBillData = { detail: Array.from({ length: 52 }, (_, index) => ({ cost: index < 44 ? 0 : '错' })) };
+    const issues = evaluateFieldRules(snapshot).filter(({ ruleId, status }) => ruleId === 'FIELD_RUNTIME_TYPE_MISMATCH' && status === 'issue');
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.summary).toContain('第 45、46、47、48、49、50 行');
+    expect(issues[0]?.evidencePaths.filter((path) => path.startsWith('runtime.'))).toHaveLength(5);
+  });
+});
+
+describe('数据源接口结构证据', () => {
+  const sample = { id: 'network-1', at: '2026-12-01', source: 'adapter-xhr' as const, method: 'GET', urlPath: '/api/city',
+    ok: true, status: 200, responseShape: 'paged-list' as const, responseRowKeys: ['label'] };
+  function fixture(shared = false): BoeInspectionSnapshot {
+    const snapshot = createSnapshot();
+    snapshot.config.template = [{ areaCode: 'header', areaFields: [
+      { fieldCode: 'cityId', fieldType: 'table', requestUrl: '/api/city/', trans: [{ from: 'name', to: 'cityId' }] },
+      ...(shared ? [{ fieldCode: 'second', requestUrl: '/api/city' }] : []),
+    ] }];
+    return snapshot;
+  }
+
+  it('可信的唯一接口摘要确认本次样本缺少默认行主键及 trans 源键', () => {
+    const snapshot = fixture(); snapshot.networkEvidence = [sample];
+    const rows = evaluateFieldRules(snapshot);
+    for (const ruleId of ['FIELD_ROW_KEY_MISSING', 'FIELD_TRANS_SOURCE_MISSING']) {
+      expect(rows.find((row) => row.ruleId === ruleId)).toMatchObject({ status: 'issue', severity: 'warning',
+        evidencePaths: expect.arrayContaining(['networkEvidence.0']) });
+    }
+    expect(rows.some(({ ruleId }) => ruleId === 'FIELD_TRANS_SOURCE_UNVERIFIED')).toBe(false);
+    snapshot.networkEvidence = [{ ...sample, responseRowKeys: ['cityId', 'name'] }];
+    expect(evaluateFieldRules(snapshot).find(({ ruleId }) => ruleId === 'FIELD_ROW_KEY_MISSING')?.status).toBe('passed');
+    expect(evaluateFieldRules(snapshot).find(({ ruleId }) => ruleId === 'FIELD_TRANS_SOURCE_MISSING')?.status).toBe('passed');
+  });
+
+  it('无证据、共享端点、空列表、失败或截断时均保持未验证', () => {
+    const shared = fixture(true); shared.networkEvidence = [sample];
+    const variants: NonNullable<BoeInspectionSnapshot['networkEvidence']>[] = [
+      [], [{ ...sample, urlPath: '/other/api/city' }], [{ ...sample, responseShape: 'empty-list', responseRowKeys: [] }],
+      [{ ...sample, keysTruncated: true }], [sample, { ...sample, ok: false }], [sample, { ...sample, responseRowKeys: ['other'] }],
+    ];
+    for (const snapshot of [shared, ...variants.map((networkEvidence) => ({ ...fixture(), networkEvidence }))]) {
+      const rows = evaluateFieldRules(snapshot);
+      expect(rows.find(({ ruleId }) => ruleId === 'FIELD_ROW_KEY_MISSING')?.status).toBe('skipped');
+      expect(rows.find(({ ruleId }) => ruleId === 'FIELD_TRANS_SOURCE_UNVERIFIED')?.status).toBe('skipped');
+      expect(rows.some(({ ruleId, status }) => ruleId === 'FIELD_TRANS_SOURCE_MISSING' && status === 'issue')).toBe(false);
+    }
+  });
+});

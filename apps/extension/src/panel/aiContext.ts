@@ -1,4 +1,4 @@
-import { buildRuleDiagnostics, type RuleDiagnostics, type RuleDiagnosticEntry } from '@zfs-boe-inspector/core';
+import { buildRuleDiagnostics, collectTemplateStaticEndpoints, type RuleDiagnostics, type RuleDiagnosticEntry } from '@zfs-boe-inspector/core';
 import type { BoeInspectionSnapshot, InspectionSelection, RuleEvaluation, TraceSession } from '@zfs-boe-inspector/shared-types';
 
 export type EvidenceGroup = 'context' | 'selected' | 'dependencies' | 'diagnostics' | 'trace' | 'knowledge';
@@ -271,6 +271,16 @@ export function buildAiEvidence(
       ...(trace.stopDetail ? { stopDetail: trace.stopDetail } : {}),
       ...(trace.suppressedEvents ? { suppressedEvents: trace.suppressedEvents } : {}),
     }, 'trace', 'trace');
+    if (trace.networkEvents?.length) {
+      const endpoints = collectTemplateStaticEndpoints(trace.startSnapshot);
+      const items = trace.networkEvents.filter((event) => all || selections.length === 0 || endpoints.get(event.urlPath)?.some((owner) =>
+        selections.some((scope) => scope.kind !== 'bill' && scope.areaCode === owner.areaCode
+          && (scope.kind === 'area' || scope.fieldCode === owner.fieldCode && (scope.fieldIndex === undefined || scope.fieldIndex === owner.fieldIndex)))));
+      if (items.length) add('接口结构与状态摘要', 'trace.networkEvidence', {
+        items: items.slice(0, 30), omitted: (trace.networkEventsOmitted ?? 0) + Math.max(0, items.length - 30),
+        note: '仅为录制期间的接口结构和状态摘要，不含请求或响应正文，也不能证明后端业务结论。',
+      }, 'trace', 'trace');
+    }
     for (const event of trace.events) {
       if (!match(event.areaCode ?? '', event.fieldCode, event.rowIndex) && !event.triggers?.some((trigger) => match(trigger.areaCode, trigger.fieldCode, trigger.rowIndex))) continue;
       const scopedEvent = all ? event : {

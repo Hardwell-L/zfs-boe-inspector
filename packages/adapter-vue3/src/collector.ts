@@ -86,7 +86,10 @@ export interface BillTemplateComponentLike {
   shareNode?: boolean;
 }
 
+export const DEFAULT_MAX_RUNTIME_STATE_ROWS = 50;
+
 export interface BillTemplateCollectorOptions {
+  maxRuntimeStateRows?: number;
   getInstanceId?: () => string;
   areaConfig?: Record<string, unknown[]>;
   fieldConfig?: Record<string, unknown[]>;
@@ -136,6 +139,17 @@ function header(component: BillTemplateComponentLike): Record<string, any> {
 
 const fallbackIds = new WeakMap<object, string>();
 let fallbackSequence = 0;
+
+const runtimeInstanceKeys = new WeakMap<object, string>();
+let runtimeInstanceSequence = 0;
+
+function runtimeInstanceKey(component: BillTemplateComponentLike): string {
+  const existing = runtimeInstanceKeys.get(component);
+  if (existing) return existing;
+  const key = `inst-${++runtimeInstanceSequence}`;
+  runtimeInstanceKeys.set(component, key);
+  return key;
+}
 
 export function deriveInstanceId(component: BillTemplateComponentLike, legacyMode = false): string {
   const info = component.billInfo ?? {};
@@ -398,17 +412,21 @@ function normalizeDescriptors(fieldConfig?: Record<string, unknown[]>): Record<s
 
 function collectRuntimeStates(
   component: BillTemplateComponentLike,
-  getDynamicConfig?: BillTemplateCollectorOptions['getDynamicConfig'],
-): FieldRuntimeState[] | undefined {
+  getDynamicConfig: BillTemplateCollectorOptions['getDynamicConfig'],
+  maxRows: number | undefined,
+) {
   if (!getDynamicConfig || !Array.isArray(component.template)) return undefined;
+  const limit = maxRows !== undefined && Number.isInteger(maxRows) && maxRows > 0 ? maxRows : DEFAULT_MAX_RUNTIME_STATE_ROWS;
   const states: FieldRuntimeState[] = [];
+  const truncatedAreas: Array<{ areaCode: string; totalRows: number; collectedRows: number }> = [];
   for (const areaValue of component.template) {
     if (!areaValue || typeof areaValue !== 'object') continue;
     const area = areaValue as Record<string, any>;
     const areaCode = String(area.areaCode ?? '');
     const rows = Array.isArray(component.data?.[areaCode]) ? component.data?.[areaCode] as unknown[] : [];
     const fields = Array.isArray(area.areaFields) ? area.areaFields : [];
-    const rowCount = Math.max(rows.length, 1);
+    const rowCount = Math.min(Math.max(rows.length, 1), limit);
+    if (rows.length > limit) truncatedAreas.push({ areaCode, totalRows: rows.length, collectedRows: rowCount });
     for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
       for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex += 1) {
         const fieldValue = fields[fieldIndex];
@@ -455,15 +473,11 @@ function collectRuntimeStates(
         if (errors.length > 0) {
           state.evaluationError = errors.join('; ');
         }
-        const row = rows[rowIndex];
-        if (row && typeof row === 'object') {
-          state.value = toSerializable((row as Record<string, unknown>)[fieldCode]);
-        }
         states.push(state);
       }
     }
   }
-  return states;
+  return { states, truncatedAreas };
 }
 
 export function createBillTemplateCollector(
@@ -516,8 +530,17 @@ export function createBillTemplateCollector(
       if (options.warningRules) {
         config.warningRuleNames = Object.keys(options.warningRules).filter((name) => Boolean(options.warningRules?.[name]));
       }
-      const fieldRuntimeStates = options.legacyMode ? undefined : collectRuntimeStates(component, options.getDynamicConfig);
-      if (fieldRuntimeStates) config.fieldRuntimeStates = fieldRuntimeStates;
+      const runtimeStates = options.legacyMode ? undefined : collectRuntimeStates(component, options.getDynamicConfig, options.maxRuntimeStateRows);
+      if (runtimeStates) {
+        config.fieldRuntimeStates = runtimeStates.states;
+        if (runtimeStates.truncatedAreas.length > 0) {
+          for (const { areaCode, totalRows, collectedRows } of runtimeStates.truncatedAreas) {
+            warnings.push(`区域 ${areaCode} 共 ${totalRows} 行，仅采集前 ${collectedRows} 行字段运行态`);
+          }
+          const reasons = [...new Set([...(compatibility?.collection?.reasons ?? []), 'runtime-states-row-limit'])];
+          compatibility = { ...compatibility, fieldRuntime: 'partial', collection: { status: 'partial', reasons } };
+        }
+      }
       let applyBoe: ApplyBoeEvidenceSnapshot | undefined;
       if (options.getApplySnapshot) {
         try {
@@ -531,7 +554,7 @@ export function createBillTemplateCollector(
       }
       const overview = collectBillOverview(component);
       return {
-        meta: { ...getMeta(component), ...(compatibility ? { compatibility } : {}) },
+        meta: { ...getMeta(component), runtimeInstanceKey: runtimeInstanceKey(component), ...(compatibility ? { compatibility } : {}) },
         runtime,
         config,
         ...(overview ? { overview } : {}),
