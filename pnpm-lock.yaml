@@ -64,7 +64,7 @@ importers:
   packages/adapter-vue3:
     dependencies:
       '@zfs-boe-inspector/shared-types':
-        specifier: ^0.2.13
+        specifier: ^0.2.14
         version: link:../shared-types
     devDependencies:
       vue:
