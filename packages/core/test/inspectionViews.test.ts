@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BoeInspectionSnapshot, RuleEvaluation, TraceEvent, TraceSession } from '@zfs-boe-inspector/shared-types';
 import { fieldAreas, indexedFieldDetail, issueItems, validationRows } from '../../../apps/extension/src/panel/inspectionView';
+import { scopeAreas } from '../../../apps/extension/src/panel/aiScopes';
 import { traceEventView, traceGroups, TraceViewCache, traceChanges, mergeTraceUpdate, traceCursor } from '../../../apps/extension/src/panel/traceView';
 import { buildAiEvidence, scopeIdentity, scopeLabel } from '../../../apps/extension/src/panel/aiContext';
 
@@ -26,6 +27,13 @@ describe('优化页面数据模型', () => {
     expect(detail?.value).toBe('当前值');
     expect(fieldAreas(snapshot)[1]?.fields[0]?.duplicateCount).toBe(1);
     expect(indexedFieldDetail(snapshot, { areaCode: 'header', fieldCode: 'other', rowIndex: 0, fieldIndex: 1 })).toBeUndefined();
+  });
+
+  it('模板区域编码重复时，字段列表与 AI 范围保留不同的渲染身份', () => {
+    const duplicateAreas = structuredClone(snapshot);
+    duplicateAreas.config.template.push({ areaCode: 'detail', areaName: '发票区', areaFields: [{ fieldCode: 'receipt' }] });
+    expect(fieldAreas(duplicateAreas).filter(({ areaCode }) => areaCode === 'detail').map(({ areaIndex }) => areaIndex)).toEqual([1, 2]);
+    expect(scopeAreas(duplicateAreas).filter(({ code }) => code === 'detail').map(({ areaIndex }) => areaIndex)).toEqual([1, 2]);
   });
 
   it('重复问题分别提供两个入口，跨区域只保留一个问题身份，无归属保持全局', () => {

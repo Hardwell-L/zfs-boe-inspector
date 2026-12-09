@@ -47,6 +47,25 @@ describe('模板字段依赖索引', () => {
     expect(getFieldLineage(snapshot, 'detail', 'missing').upstream).toEqual([]);
   });
 
+  it('展示字段引用归入所属控件，自身回填不产生自环', () => {
+    const snapshot = fixture();
+    snapshot.config.template = [{ areaCode: 'detail', areaFields: [
+      { fieldCode: 'typeId', fieldName: '补助类型', labelCode: 'typeName', trans: [{ from: 'name', to: 'typeName' }, { from: 'code', to: 'typeCode' }] },
+      { fieldCode: 'amount', computed: '${detail.typeName} + ${detail.typeCode} + ${detail.missing}' },
+    ] }];
+    const index = buildFieldLineageIndex(snapshot);
+    expect(index.get('detail.amount')?.upstream).toEqual([
+      expect.objectContaining({ peerKey: 'detail.typeName', peerFieldName: '补助类型', exists: true }),
+      expect.objectContaining({ peerKey: 'detail.typeCode', exists: true }),
+      expect.objectContaining({ peerKey: 'detail.missing', exists: false }),
+    ]);
+    expect(index.get('detail.typeId')?.downstream).toEqual([
+      expect.objectContaining({ kind: 'trans', peerKey: 'detail.typeCode', exists: true }),
+      expect.objectContaining({ kind: 'computed', peerKey: 'detail.amount' }),
+    ]);
+    expect(index.get('detail.typeId')?.upstream).toEqual([]);
+  });
+
   it('展示后置联动、数据源回填、关联申请和单据校验的证据路径', () => {
     const index = buildFieldLineageIndex(fixture());
     const below = index.get('detail.total')?.downstream ?? [];

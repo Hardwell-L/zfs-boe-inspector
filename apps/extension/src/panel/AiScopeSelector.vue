@@ -105,7 +105,7 @@ function rowLabel(area: Area, index: number) {
     <p v-if="!visibleAreas.length" class="muted">
       没有匹配的字段。
     </p>
-    <section v-for="area in visibleAreas" :key="area.code" class="ai-scope-area">
+    <section v-for="area in visibleAreas" :key="area.areaIndex" class="ai-scope-area">
       <div class="ai-scope-area-header">
         <label><input type="checkbox" :disabled="disabled" :checked="fullySelected(area, area.fields)" :indeterminate="partiallySelected(area, area.fields)" @change="toggle(area, area.fields)"> {{ area.label }} <small>{{ area.code }}</small></label>
         <select v-model="rowChoices[area.code]" :disabled="disabled" :aria-label="`${area.label} 本次勾选的行`">

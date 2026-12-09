@@ -7,7 +7,8 @@ import type {
 } from '@zfs-boe-inspector/shared-types';
 
 import { describeDependencies } from './dependencies';
-import { asRecord, extractFieldReferences as extractReferences, findDependencyCycle, parseStructuredJson as parseStructured } from './templateUtils';
+import { asRecord, extractFieldReferences as extractReferences, findDependencyCycle, normalizeFieldReference, parseStructuredJson as parseStructured } from './templateUtils';
+import { fieldDataSourceTransTargets } from './fieldLineage';
 
 export type DiagnosticState = 'ok' | 'issue' | 'unverified';
 
@@ -173,6 +174,14 @@ function missingReferences(references: string[], knownFields: Set<string>): stri
 
 function knownFieldReferences(snapshot: BoeInspectionSnapshot, fields: TemplateField[]): Set<string> {
   const known = new Set(fields.map(({ areaCode, fieldCode }) => `${areaCode}.${fieldCode}`));
+  for (const { areaCode, fieldCode, field } of fields) {
+    if (!areaCode || !fieldCode) continue;
+    const dataSource = asRecord(parseStructured(field.dataSource).value);
+    for (const value of [field.labelCode, dataSource?.labelCode, ...fieldDataSourceTransTargets(field).map(({ target }) => target)]) {
+      const reference = normalizeFieldReference(value, areaCode, true);
+      if (reference) known.add(reference);
+    }
+  }
   for (const [areaCode, rows] of Object.entries(dataRecord(snapshot))) {
     if (!Array.isArray(rows)) continue;
     for (const row of rows) {

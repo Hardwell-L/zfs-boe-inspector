@@ -161,6 +161,20 @@ describe('字段规则', () => {
     expect(status([])).toBe('issue');
   });
 
+  it('动态、计算和联动规则识别数据源声明的展示字段与回填目标', () => {
+    const snapshot = createSnapshot();
+    snapshot.runtime.rawBillData = { detail: [] };
+    snapshot.config.template = [{ areaCode: 'detail', areaFields: [
+      { fieldCode: 'operationSubTypeId', fieldType: 'table-search', labelCode: 'operationSubTypeName',
+        dataSource: JSON.stringify({ labelCode: 'nestedLabel', trans: [{ from: 'type', to: 'operationType' }] }) },
+      { fieldCode: 'amount', formShow: { code: 'detail.operationSubTypeName' }, formRequire: { code: 'detail.nestedLabel' },
+        computed: '${detail.operationType} + ${detail.missing}', prev: { code: 'detail.nestedLabel' },
+        nextField: { code: 'detail.operationType' } },
+    ] }];
+    const missing = evaluateFieldRules(snapshot).filter(({ ruleId, status }) => status === 'issue' && ruleId.endsWith('_REFERENCE_MISSING'));
+    expect(missing).toEqual([expect.objectContaining({ ruleId: 'FIELD_COMPUTE_REFERENCE_MISSING', summary: expect.stringContaining('detail.missing') })]);
+  });
+
   it('静态隐藏的必填空只读字段不误报，仍识别计算引用与 trans 冲突', () => {
     const results = evaluateFieldRules(createSnapshot());
     const issueIds = results.filter(({ status }) => status === 'issue').map(({ ruleId }) => ruleId);

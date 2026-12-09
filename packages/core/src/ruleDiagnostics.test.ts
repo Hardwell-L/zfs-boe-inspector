@@ -105,6 +105,25 @@ describe('规则诊断纯解析器', () => {
     expect(buildDynamicDiagnostics(value).entries[0]).toMatchObject({ id: 'DYNAMIC_CONFIG_BROKEN', state: 'issue' });
   });
 
+  it('没有运行时数据行时仍识别展示字段与数据源回填引用，但不判定运行结果', () => {
+    const value = snapshot();
+    value.runtime.rawBillData = {};
+    delete value.config.fieldRuntimeStates;
+    value.config.template = [{ areaCode: 'detail', areaFields: [
+      { fieldCode: 'typeId', labelCode: 'typeName', dataSource: JSON.stringify({ labelCode: 'nestedName' }),
+        tabs: [{ trans: [{ from: 'code', to: 'typeCode' }] }] },
+      { fieldCode: 'target', formShow: ['typeName', 'nestedName', 'typeCode'].map((code) => ({ code: `detail.${code}` })) },
+      { fieldCode: 'other', formShow: [{ code: 'detail.missing' }] },
+    ] }];
+    const model = buildDynamicDiagnostics(value);
+    expect(model.entries.find(({ fieldCode }) => fieldCode === 'target')).toMatchObject({
+      state: 'unverified', dependencies: ['detail.typeName', 'detail.nestedName', 'detail.typeCode'],
+    });
+    expect(model.entries.find(({ fieldCode }) => fieldCode === 'other')).toMatchObject({
+      state: 'issue', detail: expect.stringContaining('detail.missing'),
+    });
+  });
+
   it('忽略动态配置占位 code，并解析 condition 中的真实依赖', () => {
     const value = snapshot();
     const detail = value.config.template[1] as Record<string, any>;

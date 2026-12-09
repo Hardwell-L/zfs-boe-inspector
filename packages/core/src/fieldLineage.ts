@@ -37,6 +37,19 @@ function mappedTargets(value: unknown): Array<{ target: unknown; index?: string 
     : Object.entries(record).map(([index, target]) => ({ target, index }));
 }
 
+export function fieldDataSourceTransTargets(config: Record<string, unknown>) {
+  const dataSource = asRecord(parsed(config.dataSource));
+  const extend = asRecord(parsed(config.extendConfig));
+  const sources: Array<[unknown, string]> = [[config.trans, 'trans'], [dataSource?.trans, 'dataSource.trans'], [extend?.trans, 'extendConfig.trans']];
+  for (const [input, key] of [[config.tabs, 'tabs'], [extend?.tabs, 'extendConfig.tabs'], [dataSource?.tabs, 'dataSource.tabs']] as const) {
+    const tabs = parsed(input);
+    if (Array.isArray(tabs)) tabs.forEach((tab, index) => sources.push([asRecord(tab)?.trans, `${key}.${index}.trans`]));
+  }
+  return sources.flatMap(([input, key]) => mappedTargets(input).map(({ target, index }) => ({
+    target, key: index === undefined ? key : `${key}.${index}`,
+  })));
+}
+
 function applyMappings(value: unknown, path: string, add: (target: string, path: string, detail: string) => void) {
   const node = parsed(value);
   if (Array.isArray(node)) { node.forEach((item, index) => applyMappings(item, `${path}.${index}`, add)); return; }
@@ -73,6 +86,8 @@ const emptyLineage = (identity: string): FieldLineage => ({ identity, upstream: 
 export function buildFieldLineageIndex(snapshot: BoeInspectionSnapshot): Map<string, FieldLineage> {
   const results = new Map<string, FieldLineage>();
   const known = new Map<string, { areaCode: string; areaName: string; fieldCode: string; fieldName: string }>();
+  const areaNames = new Map<string, string>();
+  const aliasToCanonical = new Map<string, string>();
   const fields: Array<{ area: string; identity: string; config: Record<string, unknown>; path: string }> = [];
   const validations: Array<{ rules: unknown[]; path: string; areaName: string }> = [];
   snapshot.config.template.forEach((item, areaIndex) => {
@@ -80,6 +95,7 @@ export function buildFieldLineageIndex(snapshot: BoeInspectionSnapshot): Map<str
     if (!area || typeof area.areaCode !== 'string' || !area.areaCode) return;
     const areaCode = area.areaCode;
     const areaName = String(area.areaName ?? area.areaLabel ?? areaCode);
+    if (!areaNames.has(areaCode)) areaNames.set(areaCode, areaName);
     const path = `config.template.${areaIndex}`;
     if (areaCode === 'boeHeader') {
       const rules = parsed(area.validateRules);
@@ -99,9 +115,30 @@ export function buildFieldLineageIndex(snapshot: BoeInspectionSnapshot): Map<str
     });
   });
 
+  const registerDataField = (key: string, name: string) => {
+    const dot = key.lastIndexOf('.');
+    const areaCode = key.slice(0, dot);
+    known.set(key, { areaCode, areaName: areaNames.get(areaCode) ?? areaCode, fieldCode: key.slice(dot + 1), fieldName: name });
+  };
+  for (const { area, identity, config } of fields) {
+    const dataSource = asRecord(parsed(config.dataSource));
+    for (const value of [config.labelCode, dataSource?.labelCode]) {
+      const label = reference(value, area, true);
+      if (!label || known.has(label)) continue;
+      registerDataField(label, known.get(identity)!.fieldName);
+      aliasToCanonical.set(label, identity);
+    }
+  }
+  for (const { area, identity, config } of fields) {
+    for (const { target } of fieldDataSourceTransTargets(config)) {
+      const key = reference(target, area, true);
+      if (key && !known.has(key)) registerDataField(key, `${known.get(identity)!.fieldName}（数据源回填）`);
+    }
+  }
+
   const seen = new Map<LineageEdge[], Set<string>>();
   const push = (owner: string, edge: LineageEdge) => {
-    const entries = results.get(owner)?.[edge.direction];
+    const entries = results.get(aliasToCanonical.get(owner) ?? owner)?.[edge.direction];
     if (!entries) return;
     const keys = seen.get(entries) ?? new Set<string>();
     const key = JSON.stringify([edge.kind, edge.peerKey, edge.detail ?? '']);
@@ -109,6 +146,7 @@ export function buildFieldLineageIndex(snapshot: BoeInspectionSnapshot): Map<str
     keys.add(key); seen.set(entries, keys); entries.push(edge);
   };
   const link = (source: string, target: string, kind: LineageRelationKind, evidencePath: string, detail?: string) => {
+    if ((aliasToCanonical.get(source) ?? source) === (aliasToCanonical.get(target) ?? target)) return;
     const add = (owner: string, peerKey: string, direction: LineageEdge['direction']) => {
       const peer = known.get(peerKey);
       const dot = peerKey.lastIndexOf('.');
@@ -139,16 +177,9 @@ export function buildFieldLineageIndex(snapshot: BoeInspectionSnapshot): Map<str
       for (const ref of references(input, area, { acceptBare: true })) link(ref, identity, 'prev', `${path}.${key}`);
     }
     for (const ref of references(config.nextField, area, { acceptBare: true })) link(identity, ref, 'next', `${path}.nextField`);
-    const sources: Array<[unknown, string]> = [[config.trans, 'trans'], [dataSource?.trans, 'dataSource.trans'], [extend?.trans, 'extendConfig.trans']];
-    for (const [input, key] of [[config.tabs, 'tabs'], [extend?.tabs, 'extendConfig.tabs'], [dataSource?.tabs, 'dataSource.tabs']] as const) {
-      const tabs = parsed(input);
-      if (Array.isArray(tabs)) tabs.forEach((tab, index) => sources.push([asRecord(tab)?.trans, `${key}.${index}.trans`]));
-    }
-    for (const [input, key] of sources) {
-      for (const { target, index } of mappedTargets(input)) {
-        const ref = reference(target, area, true);
-        if (ref && ref !== identity) link(identity, ref, 'trans', `${path}.${key}${index === undefined ? '' : `.${index}`}`);
-      }
+    for (const { target, key } of fieldDataSourceTransTargets(config)) {
+      const ref = reference(target, area, true);
+      if (ref) link(identity, ref, 'trans', `${path}.${key}`);
     }
     applyMappings(config, path, (target, path, detail) => link(identity, target, 'apply-boe', path, detail));
   }

@@ -7,11 +7,11 @@ export function scopeRecord(value: unknown): Record<string, JsonValue> {
 
 export function scopeAreas(snapshot: BoeInspectionSnapshot) {
   const data = scopeRecord(snapshot.runtime.rawBillData);
-  return snapshot.config.template.map((raw) => {
+  return snapshot.config.template.map((raw, areaIndex) => {
     const area = scopeRecord(raw);
     const code = String(area.areaCode ?? '');
     return {
-      code, label: String(area.areaName || area.areaLabel || code),
+      areaIndex, code, label: String(area.areaName || area.areaLabel || code),
       rows: Array.isArray(data[code]) ? data[code].map(scopeRecord) : [],
       fields: (Array.isArray(area.areaFields) ? area.areaFields : []).map((rawField, fieldIndex) => {
         const field = scopeRecord(rawField);

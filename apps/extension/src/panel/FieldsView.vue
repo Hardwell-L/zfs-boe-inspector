@@ -117,11 +117,14 @@ function describeEdge(edge: LineageEdge) {
   const singleton = areaCode === 'boeHeader' || areaCode === 'boeHeaderChild';
   const rowIndex = singleton ? 0 : areaCode === selected.areaCode ? selected.rowIndex : undefined;
   const value = rowIndex === undefined || !Array.isArray(rows) ? undefined : record(rows[rowIndex])[fieldCode];
-  const fields = props.allAreas.find((area) => area.areaCode === areaCode)?.fields.filter((field) => field.fieldCode === fieldCode);
-  const field = fields?.length === 1 ? fields[0] : undefined;
+  const areaFields = props.allAreas.find((area) => area.areaCode === areaCode)?.fields ?? [];
+  const directMatches = areaFields.filter((field) => field.fieldCode === fieldCode);
+  const fields = directMatches.length ? directMatches : areaFields.filter((field) =>
+    field.labelCode === fieldCode || record(structured(field.dataSource).value).labelCode === fieldCode);
+  const field = fields.length === 1 ? fields[0] : undefined;
   const valueLabel = displayValue(value);
   return { ...edge, preview: rowIndex === undefined ? '跨区域引用：执行行未确认' : `第 ${rowIndex + 1} 行快照值：${valueLabel.length > 100 ? `${valueLabel.slice(0, 100)}…` : valueLabel}`,
-    selection: field ? { areaCode, fieldCode, rowIndex: rowIndex ?? 0, fieldIndex: field.fieldIndex } : undefined };
+    selection: field ? { areaCode, fieldCode: String(field.fieldCode ?? fieldCode), rowIndex: rowIndex ?? 0, fieldIndex: field.fieldIndex } : undefined };
 }
 
 function moveRow(next: number) {
@@ -157,7 +160,7 @@ function propertyValue(value: JsonValue | undefined) {
   <section class="field-layout" :class="{ 'has-selection': Boolean(selectedArea || selectedField) }">
     <aside class="field-tree">
       <input v-model="fieldSearch" placeholder="搜索字段编码、名称或类型">
-      <div v-for="area in areas" :key="area.areaCode" class="area-group">
+      <div v-for="area in areas" :key="area.areaIndex" class="area-group">
         <button
           class="area-item"
           :class="{ active: selectedArea?.areaCode === area.areaCode }"

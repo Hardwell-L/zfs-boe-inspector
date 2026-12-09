@@ -86,8 +86,17 @@ const issuePageCount = computed(() => Math.max(1, Math.ceil(filteredIssues.value
 const visibleIssues = computed(() => filteredIssues.value.slice((issuePage.value - 1) * issuePageSize, issuePage.value * issuePageSize));
 watch([issueArea, issueType, issueFilter, issueSearch, () => props.items], () => { issuePage.value = 1; });
 
+const uniqueAreas = computed(() => {
+  const namesByCode = new Map<string, Set<string>>();
+  for (const { areaCode, areaName } of props.areas) {
+    const names = namesByCode.get(areaCode) ?? new Set<string>();
+    names.add(areaName);
+    namesByCode.set(areaCode, names);
+  }
+  return [...namesByCode].map(([code, names]) => ({ code, name: [...names].join(' / ') }));
+});
 const issueGroups = computed(() => [
-  ...props.areas.map((area) => ({ code: area.areaCode, name: area.areaName })),
+  ...uniqueAreas.value,
   { code: '__global', name: '全局／未定位' },
 ]
   .filter((area) => !issueArea.value || area.code === issueArea.value)
@@ -128,8 +137,8 @@ const issueGroups = computed(() => [
         <option value="">
           全部区域
         </option>
-        <option v-for="area in areas" :key="area.areaCode" :value="area.areaCode">
-          {{ area.areaName }} · {{ area.areaCode }}
+        <option v-for="area in uniqueAreas" :key="area.code" :value="area.code">
+          {{ area.name }} · {{ area.code }}
         </option>
         <option value="__global">
           全局／未定位

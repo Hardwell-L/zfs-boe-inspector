@@ -376,8 +376,24 @@ export function evaluateFieldRules(snapshot: BoeInspectionSnapshot): RuleEvaluat
   let allTransVerified = true;
   const warningRuleNames = snapshot.config.warningRuleNames;
   const warningRules = warningRuleNames === undefined ? undefined : new Set(warningRuleNames);
-  const knownFields = new Set(fields.filter(({ areaCode, fieldCode }) => areaCode && fieldCode)
-    .map(({ areaCode, fieldCode }) => `${areaCode}.${fieldCode}`));
+  const knownFields = new Set<string>();
+  for (const { areaCode, fieldCode, field, path } of fields) {
+    if (!areaCode || !fieldCode) continue;
+    knownFields.add(`${areaCode}.${fieldCode}`);
+    const dataSource = asRecord(parseMaybeJson(field.dataSource).value);
+    for (const label of [field.labelCode, dataSource?.labelCode]) {
+      const target = normalizeTransTarget(label, areaCode);
+      if (target) knownFields.add(target);
+    }
+    // 展示值和回填值可由业务控件写入，不要求额外配置一个表单控件。
+    for (const { value } of collectFieldTransSources(field, path)) {
+      if (asRecord(parseMaybeJson(value).value)?.__kind) continue;
+      for (const entry of transEntries(value) ?? []) {
+        const target = normalizeTransTarget(entry.to, areaCode);
+        if (target) knownFields.add(target);
+      }
+    }
+  }
   const computeGraph = new Map<string, Set<string>>();
   const cascadeGraph = new Map<string, Set<string>>();
   const fieldPathsByIdentity = new Map<string, string[]>();
